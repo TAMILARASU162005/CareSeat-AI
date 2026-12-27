@@ -1,0 +1,253 @@
+import type { UiLanguage } from "@/types/careseat";
+
+export const LANGUAGE_LABELS: Record<string, string> = {
+  ta: "தமிழ் · TA",
+  en: "English · EN",
+  hi: "Hindi · HI",
+  ml: "Malayalam · ML",
+  te: "Telugu · TE",
+  kn: "Kannada · KN",
+};
+
+export function formatMovieLanguage(code: string): string {
+  const normalized = code.trim().toLowerCase();
+  return LANGUAGE_LABELS[normalized] ?? code.toUpperCase();
+}
+
+export const UI_COPY: Record<
+  UiLanguage,
+  {
+    subtitle: string;
+    apiChecking: string;
+    apiOnline: string;
+    apiOffline: string;
+    retry: string;
+    backendOfflineBannerTitle: string;
+    backendOfflineBannerBody: string;
+    steps: [string, string, string, string];
+    back: string;
+    step1Title: string;
+    step1Desc: string;
+    allLanguages: string;
+    noMoviesEmpty: string;
+    step2Title: string;
+    step2Desc: string;
+    searchCinemasPlaceholder: string;
+    allAreas: string;
+    demoShowtimesBadge: string;
+    openTheatreOnBms: string;
+    noCinemasEmpty: string;
+    step3Title: string;
+    step3Desc: string;
+    skipToBmsFromShowtime: string;
+    step4Title: string;
+    step4Desc: string;
+    profileTitle: string;
+    profileDesc: string;
+    noProfilesEmpty: string;
+    controlsTitle: string;
+    formatLabel: string;
+    projectionLabel: string;
+    togglesLabel: string;
+    ccLabel: string;
+    adLabel: string;
+    rampLabel: string;
+    screenLabel: string;
+    legendBest: string;
+    legendModerate: string;
+    legendAvoid: string;
+    legendIneligible: string;
+    inspectorEmpty: string;
+    anglesLabel: string;
+    subScoresLabel: string;
+    reasonsTaLabel: string;
+    selectSeat: string;
+    selectedSeat: string;
+    ineligibleNotice: string;
+    top3Label: string;
+    backupLabel: string;
+    autoPickTop2: string;
+    clearSelection: string;
+    selectedSummary: string;
+    proceedToBms: string;
+    sharePick: string;
+    shareCopied: string;
+    handoffModalTitle: string;
+    checklistCopiedBadge: string;
+    copyAgain: string;
+    copiedFeedback: string;
+    openBmsNow: string;
+    close: string;
+    soloMode: string;
+    groupMode: string;
+    layerComfort: string;
+    layerAudio: string;
+    quickQuizBtn: string;
+    comparePinBtn: string;
+    comparePinnedBtn: string;
+    layoutEstimatedBadge: string;
+    layoutExactBadge: string;
+    menuLabel: string;
+    menuQuickSteps: string;
+    menuResetFlow: string;
+    menuStatusLabel: string;
+    menuLanguageLabel: string;
+  }
+> = {
+  en: {
+    subtitle: "Per-Screen Ergonomic Comfort Selector · BookMyShow Handoff",
+    apiChecking: "Checking API...",
+    apiOnline: "Backend Online",
+    apiOffline: "Backend Offline",
+    retry: "Retry",
+    backendOfflineBannerTitle: "Backend API is unreachable",
+    backendOfflineBannerBody:
+      "Start FastAPI on port 8000 (uvicorn app.main:app --reload) and click Retry.",
+    steps: ["Movie", "Theatre", "Screen & Show", "Comfort Seats"],
+    back: "Back",
+    step1Title: "1. Choose a Movie",
+    step1Desc: "Pick a film playing in Coimbatore to find your most comfortable seat.",
+    allLanguages: "All Languages",
+    noMoviesEmpty: "No movies found for the selected language filter.",
+    step2Title: "2. Coimbatore Theatres",
+    step2Desc: "Select a cinema to inspect its individual screens, or jump to BookMyShow.",
+    searchCinemasPlaceholder: "Search theatre or area (e.g. Broadway, Peelamedu)...",
+    allAreas: "All Areas",
+    demoShowtimesBadge: "Sample Accessibility Flags · Demo Showtimes",
+    openTheatreOnBms: "Open Theatre on BookMyShow ↗",
+    noCinemasEmpty: "No Coimbatore theatres match your search or area filter.",
+    step3Title: "3. Select Screen, Date & Showtime",
+    step3Desc: "Pick a specific theatre screen (IMAX, EPIQ, GOLD, Audi) and showtime slot.",
+    skipToBmsFromShowtime: "Skip Seat Map → Open on BookMyShow ↗",
+    step4Title: "4. AI Ergonomic Seat Comfort Map",
+    step4Desc: "Inspect 3D POV, sound zones, group seating, and neck/spine comfort before BookMyShow.",
+    profileTitle: "Comfort Profile (Neck, Body Pain, Posture, Eye, Accessibility)",
+    profileDesc: "Select a profile or launch the 3-question Quick Comfort Quiz.",
+    noProfilesEmpty: "No comfort profiles available.",
+    controlsTitle: "Screening & Accessibility Controls",
+    formatLabel: "Format",
+    projectionLabel: "Projection Type",
+    togglesLabel: "Accessibility Features",
+    ccLabel: "Closed Captions (CC)",
+    adLabel: "Audio Description (AD)",
+    rampLabel: "Ramp / Elevator Access",
+    screenLabel: "CINEMA SCREEN · திரை",
+    legendBest: "Best (≥80)",
+    legendModerate: "Moderate (58–79)",
+    legendAvoid: "Avoid (<58)",
+    legendIneligible: "Locked / Ineligible",
+    inspectorEmpty: "Click any seat on the grid to preview 3D POV, angles, and Tamil comfort notes.",
+    anglesLabel: "Viewing Geometry & Legroom",
+    subScoresLabel: "6 Ergonomic Sub-Scores",
+    reasonsTaLabel: "Tamil Comfort Notes (reasons_ta)",
+    selectSeat: "Select Preferred Seat",
+    selectedSeat: "Selected Seat ✓",
+    ineligibleNotice: "Locked by wheelchair step-free filter (level-entry bay/companion only).",
+    top3Label: "Top 3 Eligible Picks",
+    backupLabel: "Backup Seats (Rank 4–5)",
+    autoPickTop2: "Pick Top 2",
+    clearSelection: "Clear",
+    selectedSummary: "Preferred Seats",
+    proceedToBms: "Proceed to BookMyShow ↗",
+    sharePick: "Share Pick",
+    shareCopied: "WhatsApp Share Text Copied!",
+    handoffModalTitle: "Seat Checklist Ready for BookMyShow",
+    checklistCopiedBadge: "Checklist Copied to Clipboard",
+    copyAgain: "Copy Checklist",
+    copiedFeedback: "Copied!",
+    openBmsNow: "Open BookMyShow Now ↗",
+    close: "Close",
+    soloMode: "Solo Mode",
+    groupMode: "Group (2–4)",
+    layerComfort: "Ergonomic Comfort",
+    layerAudio: "Sound / Speaker Zone",
+    quickQuizBtn: "3-Question Quick Quiz",
+    comparePinBtn: "Compare (Pin A/B)",
+    comparePinnedBtn: "Pinned to Compare ✓",
+    layoutEstimatedBadge: "Real Screen Specs • Approx Row Grid",
+    layoutExactBadge: "Exact Mapped Layout",
+    menuLabel: "Menu",
+    menuQuickSteps: "Quick Step Switcher",
+    menuResetFlow: "Start Over / Reset",
+    menuStatusLabel: "API Status",
+    menuLanguageLabel: "Language",
+  },
+  ta: {
+    subtitle: "திரையரங்கு வாரியான இருக்கை சௌகரிய வழிகாட்டி · BookMyShow இணைப்பு",
+    apiChecking: "இணைப்பு சரிபார்க்கப்படுகிறது...",
+    apiOnline: "சர்வர் இணைப்பில் உள்ளது",
+    apiOffline: "சர்வர் இணைப்பில் இல்லை",
+    retry: "மீண்டும் முயற்சி",
+    backendOfflineBannerTitle: "பேக்எண்ட் சர்வர் இணைக்கப்படவில்லை",
+    backendOfflineBannerBody:
+      "FastAPI சர்வரை port 8000-ல் இயக்கி மீண்டும் முயற்சிக்கவும்.",
+    steps: ["திரைப்படம்", "திரையரங்கம்", "திரை & நேரம்", "சௌகரிய இருக்கைகள்"],
+    back: "பின் செல்",
+    step1Title: "1. திரைப்படத்தைத் தேர்ந்தெடுக்கவும்",
+    step1Desc: "இருக்கை சௌகரிய மதிப்பீட்டைப் பார்க்க திரைப்படத்தைத் தொடவும்.",
+    allLanguages: "அனைத்து மொழிகள்",
+    noMoviesEmpty: "தேர்ந்தெடுத்த மொழியில் திரைப்படங்கள் இல்லை.",
+    step2Title: "2. கோயம்புத்தூர் திரையரங்குகள்",
+    step2Desc: "திரையரங்கின் தனிப்பட்ட திரைகளைப் பார்க்க தேர்வு செய்யவும்.",
+    searchCinemasPlaceholder: "திரையரங்கம் அல்லது பகுதி தேடுங்கள் (எ.கா. Peelamedu)...",
+    allAreas: "அனைத்து பகுதிகள்",
+    demoShowtimesBadge: "மாதிரி அணுகல் தகவல்கள் · மாதிரி காட்சி நேரங்கள்",
+    openTheatreOnBms: "BookMyShow-ல் திரையரங்கைத் திற ↗",
+    noCinemasEmpty: "தேடலுக்கு பொருந்தும் திரையரங்குகள் இல்லை.",
+    step3Title: "3. திரை, தேதி & காட்சி நேரத்தைத் தேர்ந்தெடுக்கவும்",
+    step3Desc: "குறிப்பிட்ட திரை (IMAX, EPIQ, GOLD, Audi) மற்றும் நேரத்தைத் தேர்வு செய்க.",
+    skipToBmsFromShowtime: "இருக்கை வரைபடம் தவிர்த்து → BookMyShow திற ↗",
+    step4Title: "4. AI இருக்கை சௌகரிய வரைபடம்",
+    step4Desc: "3D பார்வை, ஒலி மண்டலம் மற்றும் குழு இருக்கைகளை சரிபார்த்து BookMyShow செல்லுங்கள்.",
+    profileTitle: "சௌகரிய சுயவிவரம் (கழுத்து, உடல் வலி, கண், அணுகல்)",
+    profileDesc: "சுயவிவரத்தைத் தேர்வு செய்யவும் அல்லது 3-கேள்வி வினாடி வினாவை இயக்கவும்.",
+    noProfilesEmpty: "சுயவிவரங்கள் எதுவும் இல்லை.",
+    controlsTitle: "திரை & அணுகல் அமைப்புகள்",
+    formatLabel: "திரை வடிவம்",
+    projectionLabel: "புரொஜெக்ஷன் வகை",
+    togglesLabel: "அணுகல் வசதிகள்",
+    ccLabel: "வசன உதவி (CC)",
+    adLabel: "ஒலி விவரணம் (AD)",
+    rampLabel: "சாய்வுதளம் / லிஃப்ட் வசதி",
+    screenLabel: "சினிமா திரை · SCREEN",
+    legendBest: "சிறந்தது (≥80)",
+    legendModerate: "மிதமானது (58–79)",
+    legendAvoid: "தவிர்க்கவும் (<58)",
+    legendIneligible: "பூட்டப்பட்டது",
+    inspectorEmpty: "3D பார்வை மற்றும் விவரம் பார்க்க வரைபடத்தில் ஒரு இருக்கையைத் தொடவும்.",
+    anglesLabel: "பார்வை கோணங்கள் & கால் இடைவெளி",
+    subScoresLabel: "6 சௌகரிய உட்கூறு மதிப்பெண்கள்",
+    reasonsTaLabel: "தமிழ் காரணங்கள் (reasons_ta)",
+    selectSeat: "விருப்ப இருக்கையாகத் தேர்வு செய்",
+    selectedSeat: "தேர்வு செய்யப்பட்டது ✓",
+    ineligibleNotice: "சக்கர நாற்காலி விதியால் பூட்டப்பட்டது (படி இல்லா வரிசை மட்டும்).",
+    top3Label: "சிறந்த 3 இருக்கைகள்",
+    backupLabel: "மாற்று இருக்கைகள் (4–5)",
+    autoPickTop2: "முதல் 2 தேர்வு",
+    clearSelection: "நீக்கு",
+    selectedSummary: "தேர்ந்தெடுத்த இருக்கைகள்",
+    proceedToBms: "BookMyShow-க்கு செல்லவும் ↗",
+    sharePick: "பகிர் (Share)",
+    shareCopied: "WhatsApp பகிர்வு உரை நகலெடுக்கப்பட்டது!",
+    handoffModalTitle: "BookMyShow-க்கான இருக்கை சரிபார்ப்பு பட்டியல்",
+    checklistCopiedBadge: "பட்டியல் கிளிப்போர்டில் நகலெடுக்கப்பட்டது",
+    copyAgain: "பட்டியலை நகலெடு",
+    copiedFeedback: "நகலெடுக்கப்பட்டது!",
+    openBmsNow: "BookMyShow இப்போது திறக்கவும் ↗",
+    close: "மூடு",
+    soloMode: "தனி நபர்",
+    groupMode: "குழு / குடும்பம் (2–4)",
+    layerComfort: "உடல் சௌகரியம்",
+    layerAudio: "ஒலி / ஸ்பீக்கர் மண்டலம்",
+    quickQuizBtn: "3-கேள்வி விரைவு வினாடி வினா",
+    comparePinBtn: "ஒப்பிடு (A/B)",
+    comparePinnedBtn: "ஒப்பீட்டில் சேர்க்கப்பட்டது ✓",
+    layoutEstimatedBadge: "உண்மை திரை அளவு • தோராய வரிசை வரைபடம்",
+    layoutExactBadge: "சரிபார்க்கப்பட்ட துல்லிய வரைபடம்",
+    menuLabel: "மெனு",
+    menuQuickSteps: "விரைவு படிநிலை மாற்றம்",
+    menuResetFlow: "புதிதாகத் தொடங்கு / Reset",
+    menuStatusLabel: "சர்வர் நிலை",
+    menuLanguageLabel: "மொழி",
+  },
+};
