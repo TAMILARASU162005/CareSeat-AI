@@ -1,0 +1,78 @@
+name: Sync TMDB Now Playing Movies
+
+on:
+  schedule:
+    # Run daily at 00:30 UTC (06:00 AM IST)
+    - cron: "30 0 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-movies
+  cancel-in-progress: false
+
+jobs:
+  sync-movies:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Verify required secrets are configured
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+        run: |
+          if [ -z "${BACKEND_URL:-}" ] || [ -z "${SYNC_SECRET:-}" ]; then
+            echo "Error: BACKEND_URL and SYNC_SECRET repository secrets must be set." >&2
+            exit 1
+          fi
+
+      - name: Wake backend server with health check retries
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+        run: |
+          set -euo pipefail
+          base_url="${BACKEND_URL%/}"
+          max_attempts=12
+          delay_seconds=10
+
+          for attempt in $(seq 1 "$max_attempts"); do
+            http_code=$(curl -sS -o /dev/null -w "%{http_code}" --max-time 20 "${base_url}/api/v1/health" || echo "000")
+            echo "Health probe attempt ${attempt}/${max_attempts}: HTTP ${http_code}"
+            if [ "$http_code" -eq 200 ]; then
+              echo "Backend is awake and healthy."
+              exit 0
+            fi
+            if [ "$attempt" -lt "$max_attempts" ]; then
+              sleep "$delay_seconds"
+            fi
+          done
+
+          echo "Backend health check failed after ${max_attempts} attempts." >&2
+          exit 1
+
+      - name: Trigger TMDB movie sync endpoint
+        env:
+          BACKEND_URL: ${{ secrets.BACKEND_URL }}
+          SYNC_SECRET: ${{ secrets.SYNC_SECRET }}
+        run: |
+          set -euo pipefail
+          base_url="${BACKEND_URL%/}"
+          response_file="sync_response.json"
+          trap 'rm -f "$response_file"' EXIT
+
+          http_code=$(curl -sS -o "$response_file" -w "%{http_code}" \
+            --max-time 120 \
+            -X POST \
+            -H "x-sync-secret: ${SYNC_SECRET}" \
+            "${base_url}/api/v1/admin/sync-movies")
+
+          echo "POST /api/v1/admin/sync-movies status: HTTP ${http_code}"
+          cat "$response_file"
+          echo ""
+
+          if [ "$http_code" -ne 200 ]; then
+            exit 1
+          fi
