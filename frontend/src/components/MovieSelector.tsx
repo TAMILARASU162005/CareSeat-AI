@@ -61,15 +61,17 @@ function optimizeTmdbPosterUrl(url: string | null | undefined): string | null {
 }
 
 function getUpcomingBookMyShowUrl(movie: UpcomingMovie): string {
+  const url = movie.bms_movie_url?.trim() ?? "";
   if (
-    movie.bms_movie_url &&
-    !movie.bms_movie_url.includes("/explore/")
+    url.startsWith("https://in.bookmyshow.com/") &&
+    !url.includes("/explore/") &&
+    !url.includes("/cinemas/") &&
+    (/\/buytickets\/|\/movies\//i.test(url)) &&
+    /ET\d{6,12}/i.test(url)
   ) {
-    return movie.bms_movie_url;
+    return url;
   }
-  const cleanSlug =
-    movie.bms_slug || movie.slug.replace(/-\d+$/, "") || "movie";
-  return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}`;
+  return "https://in.bookmyshow.com/explore/movies-coimbatore";
 }
 
 export function MovieSelector({

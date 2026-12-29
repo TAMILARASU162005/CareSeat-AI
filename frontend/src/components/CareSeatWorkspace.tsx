@@ -88,6 +88,19 @@ function normalizeProjection(proj: string): ProjectionType {
   return "standard_2d";
 }
 
+const BMS_EXPLORE_COIMBATORE =
+  "https://in.bookmyshow.com/explore/movies-coimbatore";
+const BMS_ET_CODE_REGEX = /ET\d{6,12}/i;
+
+function isVerifiedBookMyShowUrl(url?: string | null): url is string {
+  if (!url || !url.trim()) return false;
+  const low = url.trim().toLowerCase();
+  if (!low.startsWith("https://in.bookmyshow.com/")) return false;
+  if (low.includes("/explore/") || low.includes("/cinemas/")) return false;
+  if (!low.includes("/buytickets/") && !low.includes("/movies/")) return false;
+  return BMS_ET_CODE_REGEX.test(url);
+}
+
 function predictBookMyShowDeepLink(params: {
   movie: Movie | null;
   upcomingMovie?: UpcomingMovie | null;
@@ -95,45 +108,29 @@ function predictBookMyShowDeepLink(params: {
   showDate?: string;
 }): string {
   const { movie, upcomingMovie, slot, showDate } = params;
-  const isGenericOrTheatreOnly = (url?: string | null) =>
-    !url ||
-    url.includes("/explore/") ||
-    url.includes("/cinemas/") ||
-    url === "https://in.bookmyshow.com";
-
-  if (
-    slot?.bms_showtime_url &&
-    !isGenericOrTheatreOnly(slot.bms_showtime_url)
-  ) {
+  if (isVerifiedBookMyShowUrl(slot?.bms_showtime_url)) {
     return slot.bms_showtime_url;
   }
-  if (movie?.bms_movie_code) {
+  const etMatch = movie?.bms_movie_code?.trim().match(BMS_ET_CODE_REGEX);
+  if (etMatch) {
+    const etCode = etMatch[0].toUpperCase();
     const cleanSlug =
-      movie.bms_slug || movie.slug.replace(/-\d+$/, "") || "movie";
+      movie?.bms_slug || movie?.slug.replace(/-\d+$/, "") || "movie";
     if (showDate && /^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
-      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/movie-coim-${movie.bms_movie_code}-MT/${showDate.replaceAll(
+      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/movie-coim-${etCode}-MT/${showDate.replaceAll(
         "-",
         ""
       )}`;
     }
-    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${movie.bms_movie_code}`;
+    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${etCode}`;
   }
-  if (movie?.bms_movie_url && !isGenericOrTheatreOnly(movie.bms_movie_url)) {
+  if (isVerifiedBookMyShowUrl(movie?.bms_movie_url)) {
     return movie.bms_movie_url;
   }
-  const slugSource = movie ?? upcomingMovie;
-  if (slugSource) {
-    const cleanSlug =
-      slugSource.bms_slug || slugSource.slug.replace(/-\d+$/, "") || "movie";
-    if (showDate && /^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
-      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/${showDate.replaceAll(
-        "-",
-        ""
-      )}`;
-    }
-    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}`;
+  if (isVerifiedBookMyShowUrl(upcomingMovie?.bms_movie_url)) {
+    return upcomingMovie.bms_movie_url;
   }
-  return "https://in.bookmyshow.com/movies/coimbatore";
+  return BMS_EXPLORE_COIMBATORE;
 }
 
 export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {

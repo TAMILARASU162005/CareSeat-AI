@@ -24,11 +24,9 @@ function formatDeepLinkBadge(deepLinkType?: string): string | null {
     case "movie_coimbatore_buytickets":
       return "Exact Coimbatore Movie Showtimes Link";
     case "movie_coimbatore_event":
-      return "Direct BookMyShow Movie Event Link";
-    case "venue_showtime_direct":
-      return "Direct Selected Theatre Showtimes";
-    case "movie_coimbatore_slug":
-      return "Direct Coimbatore Movie Link";
+      return "Verified BookMyShow Movie Link";
+    case "movie_coimbatore_explore_fallback":
+      return "Coimbatore BookMyShow Listing";
     default:
       return null;
   }

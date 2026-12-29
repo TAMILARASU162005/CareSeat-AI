@@ -31,6 +31,7 @@ from app.services.cache import (
 from app.services.seed_coimbatore import (
     build_bookmyshow_movie_url,
     clean_bms_movie_slug,
+    is_verified_bms_movie_url,
     seed_coimbatore_data,
 )
 from app.services.sync_movies import (
@@ -416,15 +417,26 @@ async def list_movies(
     lang_key = language.strip().lower() if language and language.strip() else "ALL"
     cached = await movies_cache.get(lang_key)
     if cached is not None:
-        return [
-            MovieOut(
-                **{
-                    **item,
-                    "poster_url": normalize_tmdb_image_url(item.get("poster_url")),
-                }
+        normalized_cached: list[MovieOut] = []
+        for item in cached:
+            fixed_url, _ = build_bookmyshow_movie_url(
+                movie_title=item.get("title"),
+                slug=item.get("slug"),
+                bms_slug=item.get("bms_slug"),
+                bms_movie_code=item.get("bms_movie_code"),
+                bms_movie_url=item.get("bms_movie_url"),
+                bms_event_url=item.get("bms_event_url"),
             )
-            for item in cached
-        ]
+            normalized_cached.append(
+                MovieOut(
+                    **{
+                        **item,
+                        "poster_url": normalize_tmdb_image_url(item.get("poster_url")),
+                        "bms_movie_url": fixed_url,
+                    }
+                )
+            )
+        return normalized_cached
 
     conditions = ["is_active = TRUE"]
     params: dict[str, Any] = {}
@@ -533,7 +545,7 @@ async def list_upcoming_movies(
             language=language,
             regional_only=regional_only,
         )
-        response = UpcomingMoviesResponse(
+        res_payload = UpcomingMoviesResponse(
             region="IN",
             languages_included=(
                 list(REGIONAL_UPCOMING_LANGUAGES) if regional_only else ["all"]
@@ -548,7 +560,7 @@ async def list_upcoming_movies(
         )
 
         # Warm memory cache for both the requested filter and unfiltered regional set
-        mem_copy = response.model_dump(mode="json")
+        mem_copy = res_payload.model_dump(mode="json")
         mem_copy["cached"] = True
         mem_copy["source"] = "tmdb_memory_cache"
         await upcoming_movies_cache.set(cache_key, mem_copy)
@@ -570,7 +582,7 @@ async def list_upcoming_movies(
             ).model_dump(mode="json")
             await upcoming_movies_cache.set("ALL:reg", reg_copy)
 
-        return response
+        return res_payload
     except Exception as exc:
         logger.warning("TMDB upcoming fetch unavailable (%s: %s)", exc.__class__.__name__, exc)
         snapshot = await load_upcoming_movies_snapshot(
@@ -743,7 +755,11 @@ async def update_movie_bms_mapping(
             "movie_id": movie_uuid,
             "bms_movie_code": code_clean,
             "bms_slug": clean_slug,
-            "bms_movie_url": movie_url_clean or movie_bms_url,
+            "bms_movie_url": (
+                movie_url_clean
+                if is_verified_bms_movie_url(movie_url_clean)
+                else (movie_bms_url if is_verified_bms_movie_url(movie_bms_url) else None)
+            ),
             "bms_event_url": event_url_clean,
         },
     )

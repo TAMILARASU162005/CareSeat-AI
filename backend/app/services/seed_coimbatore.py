@@ -19,9 +19,33 @@ logger = logging.getLogger(__name__)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 BOOKMYSHOW_COIMBATORE_CINEMAS_URL = "https://in.bookmyshow.com/coimbatore/cinemas"
 BOOKMYSHOW_COIMBATORE_MOVIES_URL = "https://in.bookmyshow.com/movies/coimbatore"
+BOOKMYSHOW_EXPLORE_URL = "https://in.bookmyshow.com/explore/movies-coimbatore"
+_BMS_ET_CODE_RE = re.compile(r"(ET\d{6,12})", re.IGNORECASE)
 DEMO_ACCESSIBILITY_NOTE = (
     "Sample/demo accessibility metadata — confirm ramp, elevator, CC, and AD with the venue before travel."
 )
+
+
+def extract_verified_bms_et_code(value: str | None) -> str | None:
+    """Extract a real BookMyShow ET event code (e.g. ET00388085) if present."""
+    if not isinstance(value, str) or not value.strip():
+        return None
+    match = _BMS_ET_CODE_RE.search(value.strip())
+    return match.group(1).upper() if match else None
+
+
+def is_verified_bms_movie_url(url_val: str | None) -> bool:
+    """Return True only if URL is a real BookMyShow movie/buytickets URL carrying an ET code."""
+    if not isinstance(url_val, str) or not url_val.strip():
+        return False
+    low = url_val.strip().lower()
+    if not low.startswith("https://in.bookmyshow.com/"):
+        return False
+    if "/explore/" in low or "/cinemas/" in low:
+        return False
+    if "/buytickets/" not in low and "/movies/" not in low:
+        return False
+    return extract_verified_bms_et_code(url_val) is not None
 
 VERIFIED_BMS_CINEMA_URLS: dict[str, tuple[str, str]] = {
     "broadway cinemas": (
@@ -142,21 +166,13 @@ def build_bookmyshow_movie_url(
     venue_name: str | None = None,
     venue_bms_url: str | None = None,
 ) -> tuple[str, str]:
-    """Resolve the direct BookMyShow movie/theatre showtimes URL (never generic Now Showing)."""
+    """Resolve a verified BookMyShow movie showtimes URL, or safe Coimbatore explore fallback (never 404 guesses)."""
     yyyymmdd: str | None = None
     if show_date and show_date.strip():
         try:
             yyyymmdd = date.fromisoformat(show_date.strip()).strftime("%Y%m%d")
         except ValueError:
             yyyymmdd = None
-
-    def _is_generic_or_venue_only(url_val: str) -> bool:
-        low = url_val.strip().lower().rstrip("/")
-        return (
-            "/explore/" in low
-            or "/cinemas/" in low
-            or low in ("https://in.bookmyshow.com", "https://in.bookmyshow.com/coimbatore/cinemas")
-        )
 
     def _apply_date(url_val: str) -> str:
         clean_url = url_val.strip()
@@ -169,75 +185,31 @@ def build_bookmyshow_movie_url(
                 return f"{clean_url.rstrip('/')}/{yyyymmdd}"
         return clean_url
 
-    # 1. Explicit stored movie-specific showtime deep-link (NEVER theatre-only or /explore/)
-    if isinstance(bms_showtime_url, str) and bms_showtime_url.strip():
-        st_url = bms_showtime_url.strip()
-        lower_st = st_url.lower()
-        if not _is_generic_or_venue_only(st_url) and (
-            "/buytickets/" in lower_st or "/movies/" in lower_st
-        ):
-            return _apply_date(st_url), "showtime_deep_link"
+    # 1. Explicit verified movie+showtime deep-link carrying a real BMS ET event code
+    if is_verified_bms_movie_url(bms_showtime_url):
+        return _apply_date(bms_showtime_url), "showtime_deep_link"  # type: ignore[arg-type]
 
-    # 2. Exact BookMyShow event code (`ET00...`) -> Coimbatore movie showtimes buytickets URL
-    code_clean = (bms_movie_code or "").strip()
+    # 2. Explicit verified stored `bms_movie_url` / `bms_event_url` carrying an ET event code
+    for direct_url in (bms_movie_url, bms_event_url):
+        if is_verified_bms_movie_url(direct_url):
+            return _apply_date(direct_url), "movie_coimbatore_event"  # type: ignore[arg-type]
+
+    # 3. Verified `bms_movie_code` (ET00...) -> construct real BookMyShow Coimbatore showtimes URL
+    et_code = extract_verified_bms_et_code(bms_movie_code)
     clean_slug = clean_bms_movie_slug(movie_title, slug, bms_slug)
-    if code_clean:
+    if et_code:
         if yyyymmdd:
             return (
-                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{code_clean}-MT/{yyyymmdd}",
+                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{et_code}-MT/{yyyymmdd}",
                 "movie_coimbatore_buytickets",
             )
-        if (
-            isinstance(bms_movie_url, str)
-            and bms_movie_url.strip()
-            and not _is_generic_or_venue_only(bms_movie_url)
-        ):
-            return _apply_date(bms_movie_url), "movie_coimbatore_event"
-        if (
-            isinstance(bms_event_url, str)
-            and bms_event_url.strip()
-            and not _is_generic_or_venue_only(bms_event_url)
-        ):
-            return _apply_date(bms_event_url), "movie_coimbatore_event"
         return (
-            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{code_clean}",
+            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{et_code}",
             "movie_coimbatore_event",
         )
 
-    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies` (skip generic /explore & theatre-only)
-    for direct_url in (bms_movie_url, bms_event_url):
-        if (
-            isinstance(direct_url, str)
-            and direct_url.strip()
-            and not _is_generic_or_venue_only(direct_url)
-        ):
-            return _apply_date(direct_url), "movie_coimbatore_event"
-
-    # 4. Exact movie-specific Coimbatore showtimes fallback (NEVER redirect to theatre-only page)
-    if any(
-        isinstance(val, str) and val.strip()
-        for val in (movie_title, slug, bms_slug)
-    ):
-        if yyyymmdd:
-            return (
-                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/{yyyymmdd}",
-                "movie_coimbatore_slug",
-            )
-        return (
-            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}",
-            "movie_coimbatore_slug",
-        )
-
-    # 5. Only if NO movie context exists at all, allow venue URL fallback
-    if venue_name and venue_name.strip():
-        return (
-            build_bookmyshow_venue_url(
-                venue_name, show_date=show_date, venue_bms_url=venue_bms_url
-            ),
-            "venue_fallback",
-        )
-
-    return BOOKMYSHOW_COIMBATORE_MOVIES_URL, "city_fallback"
+    # 4. Safe fallback when no verified BookMyShow ET code/URL exists: never guess 404 /buytickets/ URLs
+    return BOOKMYSHOW_EXPLORE_URL, "movie_coimbatore_explore_fallback"
 
 
 def _ft_to_m(ft: float) -> float:
@@ -902,6 +874,39 @@ async def ensure_auditorium_columns(db: AsyncSession) -> bool:
             """
         )
     )
+    # Remove any legacy guessed BMS URLs lacking a real ET event code to avoid 404 links
+    await db.execute(
+        text(
+            """
+            UPDATE movies
+            SET bms_movie_url = NULL
+            WHERE bms_movie_url IS NOT NULL
+              AND bms_movie_url !~* 'ET[0-9]{6,12}'
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE upcoming_movies
+            SET bms_movie_url = NULL
+            WHERE bms_movie_url IS NOT NULL
+              AND bms_movie_url !~* 'ET[0-9]{6,12}'
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE showtimes
+            SET bms_showtime_url = :fallback_url
+            WHERE bms_showtime_url IS NOT NULL
+              AND bms_showtime_url !~* 'ET[0-9]{6,12}'
+              AND bms_showtime_url <> :fallback_url
+            """
+        ),
+        {"fallback_url": BOOKMYSHOW_EXPLORE_URL},
+    )
     await db.execute(
         text(
             """
@@ -1370,7 +1375,11 @@ async def _seed_with_session(
                                         "format": slot["format"],
                                         "cc_enabled": slot["cc_enabled"],
                                         "ad_enabled": slot["ad_enabled"],
-                                        "bms_showtime_url": bms_url,
+                                        "bms_showtime_url": (
+                                            bms_url
+                                            if is_verified_bms_movie_url(bms_url)
+                                            else BOOKMYSHOW_EXPLORE_URL
+                                        ),
                                         "is_active": True,
                                     }
                                 )

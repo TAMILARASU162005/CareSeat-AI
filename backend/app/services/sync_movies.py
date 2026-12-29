@@ -540,7 +540,7 @@ async def _fetch_upcoming_item_record(
         "vote_average": vote_average,
         "popularity": popularity,
         "bms_slug": bms_slug,
-        "bms_movie_url": f"https://in.bookmyshow.com/movies/coimbatore/{bms_slug}",
+        "bms_movie_url": None,
     }
 
 
@@ -753,6 +753,11 @@ async def load_upcoming_movies_snapshot(
     records: list[dict[str, Any]] = []
     for row in rows:
         item = dict(row)
+        item["poster_url"] = normalize_tmdb_image_url(item.get("poster_url"))
+        item["backdrop_url"] = normalize_tmdb_image_url(item.get("backdrop_url"))
+        raw_bms = item.get("bms_movie_url")
+        if not (isinstance(raw_bms, str) and re.search(r"ET\d{6,12}", raw_bms, re.IGNORECASE)):
+            item["bms_movie_url"] = "https://in.bookmyshow.com/explore/movies-coimbatore"
         raw_genres = item.get("genres")
         if isinstance(raw_genres, str):
             try:

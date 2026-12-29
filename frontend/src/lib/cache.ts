@@ -1,4 +1,4 @@
-const STORAGE_PREFIX = "careseat:v2:";
+const STORAGE_PREFIX = "careseat:v3:";
 export const DEFAULT_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
 export const STALE_WHILE_REVALIDATE_MS = 24 * 60 * 60 * 1000;
 
