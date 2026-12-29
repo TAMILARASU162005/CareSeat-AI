@@ -134,22 +134,8 @@ export function HandoffConfirmationModal({
               <span>{copied ? t.copiedFeedback : t.copyAgain}</span>
             </button>
 
-            {handoff.venue_bookmyshow_url &&
-              handoff.venue_bookmyshow_url !== handoff.bookmyshow_url && (
-                <a
-                  href={handoff.venue_bookmyshow_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:bg-white/15"
-                >
-                  <span>Theatre Showtimes</span>
-                  <ExternalLinkIcon className="h-3.5 w-3.5" />
-                </a>
-              )}
-
             {handoff.movie_bookmyshow_url &&
-              handoff.movie_bookmyshow_url !== handoff.bookmyshow_url &&
-              handoff.movie_bookmyshow_url !== handoff.venue_bookmyshow_url && (
+              handoff.movie_bookmyshow_url !== handoff.bookmyshow_url && (
                 <a
                   href={handoff.movie_bookmyshow_url}
                   target="_blank"

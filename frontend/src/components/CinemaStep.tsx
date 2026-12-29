@@ -5,7 +5,6 @@ import React, { useMemo, useState } from "react";
 import {
   ArrowLeftIcon,
   ChevronRightIcon,
-  ExternalLinkIcon,
   MapPinIcon,
   SearchIcon,
 } from "@/components/Icons";
@@ -233,18 +232,16 @@ export function CinemaStep({
                 <div className="flex items-center justify-between border-t border-white/10 px-4 py-2 text-[11px]">
                   <span className="text-zinc-500">
                     {cinema.bms_venue_code
-                      ? `Verified BMS (${cinema.bms_venue_code})`
+                      ? `Coimbatore (${cinema.bms_venue_code})`
                       : "Coimbatore Cinema"}
                   </span>
-                  <a
-                    href={cinema.bms_venue_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 font-medium text-rose-300 transition hover:text-rose-200 hover:underline"
+                  <button
+                    type="button"
+                    onClick={() => onSelectCinema(cinema.venue_id)}
+                    className="inline-flex items-center gap-1 font-medium text-blue-300 transition hover:text-blue-200 hover:underline"
                   >
-                    <span>{t.openTheatreOnBms}</span>
-                    <ExternalLinkIcon className="h-3 w-3" />
-                  </a>
+                    <span>Select Show Timing →</span>
+                  </button>
                 </div>
               </div>
             );

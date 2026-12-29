@@ -1,6 +1,6 @@
 const STORAGE_PREFIX = "careseat:v2:";
 export const DEFAULT_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
-export const STALE_WHILE_REVALIDATE_MS = 30 * 60 * 1000;
+export const STALE_WHILE_REVALIDATE_MS = 24 * 60 * 60 * 1000;
 
 interface CacheEnvelope<T> {
   updatedAt: number;
@@ -54,6 +54,11 @@ export function getCacheSnapshot<T>(key: string): CacheSnapshot<T> | null {
 export function getCached<T>(key: string): T | null {
   const snap = getCacheSnapshot<T>(key);
   return snap && snap.isFresh ? snap.data : null;
+}
+
+export function peekCached<T>(key: string): T | null {
+  const snap = getCacheSnapshot<T>(key);
+  return snap ? snap.data : null;
 }
 
 export function setCached<T>(

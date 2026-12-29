@@ -50,6 +50,16 @@ function formatReleaseDateBadge(rawDate: string | null): string {
   });
 }
 
+function optimizeTmdbPosterUrl(url: string | null | undefined): string | null {
+  if (!url || !url.trim()) return null;
+  return url
+    .trim()
+    .replace(
+      /^(https?:\/\/image\.tmdb\.org\/t\/p\/)(?:original|w\d+)(\/.+)$/i,
+      "$1w342$2"
+    );
+}
+
 function getUpcomingBookMyShowUrl(movie: UpcomingMovie): string {
   if (
     movie.bms_movie_url &&
@@ -294,9 +304,10 @@ export function MovieSelector({
                   <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-900">
                     {!showFallback && movie.poster_url ? (
                       <Image
-                        src={movie.poster_url}
+                        src={optimizeTmdbPosterUrl(movie.poster_url) ?? movie.poster_url}
                         alt={movie.title}
                         fill
+                        loading="lazy"
                         sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 20vw"
                         className="object-cover transition duration-300 group-hover:scale-105"
                         onError={() =>
@@ -371,9 +382,10 @@ export function MovieSelector({
                     <div className="relative aspect-[2/3] w-full overflow-hidden bg-zinc-900">
                       {!showFallback && upMovie.poster_url ? (
                         <Image
-                          src={upMovie.poster_url}
+                          src={optimizeTmdbPosterUrl(upMovie.poster_url) ?? upMovie.poster_url}
                           alt={upMovie.title}
                           fill
+                          loading="lazy"
                           sizes="(max-width: 640px) 50vw, (max-width: 1024px) 25vw, 20vw"
                           className="object-cover transition duration-300 group-hover:scale-105"
                           onError={() =>
@@ -448,9 +460,10 @@ export function MovieSelector({
             {inspectedUpcoming.backdrop_url && (
               <div className="relative h-44 w-full overflow-hidden bg-black sm:h-56">
                 <Image
-                  src={inspectedUpcoming.backdrop_url}
+                  src={optimizeTmdbPosterUrl(inspectedUpcoming.backdrop_url) ?? inspectedUpcoming.backdrop_url}
                   alt={inspectedUpcoming.title}
                   fill
+                  loading="lazy"
                   sizes="(max-width: 768px) 100vw, 672px"
                   className="object-cover opacity-75"
                 />

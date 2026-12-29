@@ -150,10 +150,11 @@ def build_bookmyshow_movie_url(
         except ValueError:
             yyyymmdd = None
 
-    def _is_generic_explore(url_val: str) -> bool:
+    def _is_generic_or_venue_only(url_val: str) -> bool:
         low = url_val.strip().lower().rstrip("/")
         return (
             "/explore/" in low
+            or "/cinemas/" in low
             or low in ("https://in.bookmyshow.com", "https://in.bookmyshow.com/coimbatore/cinemas")
         )
 
@@ -168,13 +169,11 @@ def build_bookmyshow_movie_url(
                 return f"{clean_url.rstrip('/')}/{yyyymmdd}"
         return clean_url
 
-    # 1. Explicit stored movie+theatre or movie showtime deep-link
-    #    (prefer movie-specific /buytickets/{movie} or /movies/; keep venue-only /cinemas/ as step 4 unless no ET code exists)
+    # 1. Explicit stored movie-specific showtime deep-link (NEVER theatre-only or /explore/)
     if isinstance(bms_showtime_url, str) and bms_showtime_url.strip():
         st_url = bms_showtime_url.strip()
         lower_st = st_url.lower()
-        is_venue_only = "/cinemas/" in lower_st
-        if not _is_generic_explore(st_url) and not is_venue_only and (
+        if not _is_generic_or_venue_only(st_url) and (
             "/buytickets/" in lower_st or "/movies/" in lower_st
         ):
             return _apply_date(st_url), "showtime_deep_link"
@@ -188,40 +187,37 @@ def build_bookmyshow_movie_url(
                 f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{code_clean}-MT/{yyyymmdd}",
                 "movie_coimbatore_buytickets",
             )
-        if isinstance(bms_movie_url, str) and bms_movie_url.strip() and not _is_generic_explore(bms_movie_url):
+        if (
+            isinstance(bms_movie_url, str)
+            and bms_movie_url.strip()
+            and not _is_generic_or_venue_only(bms_movie_url)
+        ):
             return _apply_date(bms_movie_url), "movie_coimbatore_event"
-        if isinstance(bms_event_url, str) and bms_event_url.strip() and not _is_generic_explore(bms_event_url):
+        if (
+            isinstance(bms_event_url, str)
+            and bms_event_url.strip()
+            and not _is_generic_or_venue_only(bms_event_url)
+        ):
             return _apply_date(bms_event_url), "movie_coimbatore_event"
         return (
             f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{code_clean}",
             "movie_coimbatore_event",
         )
 
-    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies` (skip generic /explore links)
+    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies` (skip generic /explore & theatre-only)
     for direct_url in (bms_movie_url, bms_event_url):
-        if isinstance(direct_url, str) and direct_url.strip() and not _is_generic_explore(direct_url):
+        if (
+            isinstance(direct_url, str)
+            and direct_url.strip()
+            and not _is_generic_or_venue_only(direct_url)
+        ):
             return _apply_date(direct_url), "movie_coimbatore_event"
 
-    # 4. Selected Coimbatore theatre has a verified BookMyShow showtimes URL -> open theatre directly
-    if isinstance(bms_showtime_url, str) and bms_showtime_url.strip() and not _is_generic_explore(bms_showtime_url):
-        return _apply_date(bms_showtime_url.strip()), "venue_showtime_direct"
-
-    if venue_name and venue_name.strip():
-        venue_entry = VERIFIED_BMS_CINEMA_URLS.get(venue_name.strip().lower())
-        if venue_entry is not None or (
-            isinstance(venue_bms_url, str)
-            and venue_bms_url.strip()
-            and not _is_generic_explore(venue_bms_url)
-        ):
-            return (
-                build_bookmyshow_venue_url(
-                    venue_name, show_date=show_date, venue_bms_url=venue_bms_url
-                ),
-                "venue_showtime_direct",
-            )
-
-    # 5. Exact movie Coimbatore slug fallback (never generic Now Showing `/explore/movies-coimbatore`)
-    if movie_title and movie_title.strip():
+    # 4. Exact movie-specific Coimbatore showtimes fallback (NEVER redirect to theatre-only page)
+    if any(
+        isinstance(val, str) and val.strip()
+        for val in (movie_title, slug, bms_slug)
+    ):
         if yyyymmdd:
             return (
                 f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/{yyyymmdd}",
@@ -232,7 +228,16 @@ def build_bookmyshow_movie_url(
             "movie_coimbatore_slug",
         )
 
-    return BOOKMYSHOW_COIMBATORE_CINEMAS_URL, "city_cinemas_fallback"
+    # 5. Only if NO movie context exists at all, allow venue URL fallback
+    if venue_name and venue_name.strip():
+        return (
+            build_bookmyshow_venue_url(
+                venue_name, show_date=show_date, venue_bms_url=venue_bms_url
+            ),
+            "venue_fallback",
+        )
+
+    return BOOKMYSHOW_COIMBATORE_MOVIES_URL, "city_fallback"
 
 
 def _ft_to_m(ft: float) -> float:

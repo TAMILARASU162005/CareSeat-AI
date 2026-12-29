@@ -10,7 +10,7 @@ from typing import Any
 from uuid import UUID
 
 from dotenv import load_dotenv
-from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Response, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
 import httpx
@@ -40,9 +40,12 @@ from app.services.sync_movies import (
     _filter_and_sort_upcoming,
     fetch_upcoming_movies_from_tmdb,
     load_upcoming_movies_snapshot,
+    normalize_tmdb_image_url,
     save_upcoming_movies_snapshot,
     sync_now_playing_movies,
 )
+
+PUBLIC_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=600"
 
 load_dotenv(Path(__file__).resolve().parent.parent / ".env")
 
@@ -353,9 +356,11 @@ async def health_check(db: AsyncSession = Depends(get_db)) -> HealthOut:
 
 @app.get("/api/v1/profiles", response_model=list[ComfortProfileOut])
 async def list_profiles(
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> list[ComfortProfileOut]:
     """Return all comfort profiles with their scoring weights and default constraints."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     cached = await profiles_cache.get("all")
     if cached is not None:
         return [ComfortProfileOut(**item) for item in cached]
@@ -402,14 +407,24 @@ async def list_profiles(
 
 @app.get("/api/v1/movies", response_model=list[MovieOut])
 async def list_movies(
+    response: Response,
     language: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> list[MovieOut]:
     """Return active movies with an optional case-insensitive language filter (TTL cached)."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     lang_key = language.strip().lower() if language and language.strip() else "ALL"
     cached = await movies_cache.get(lang_key)
     if cached is not None:
-        return [MovieOut(**item) for item in cached]
+        return [
+            MovieOut(
+                **{
+                    **item,
+                    "poster_url": normalize_tmdb_image_url(item.get("poster_url")),
+                }
+            )
+            for item in cached
+        ]
 
     conditions = ["is_active = TRUE"]
     params: dict[str, Any] = {}
@@ -471,7 +486,7 @@ async def list_movies(
                     duration_min is not None and duration_min > 150
                 ),
                 release_date=row_dict["release_date"],
-                poster_url=row_dict["poster_url"],
+                poster_url=normalize_tmdb_image_url(row_dict["poster_url"]),
                 bms_movie_code=row_dict.get("bms_movie_code"),
                 bms_slug=bms_slug,
                 bms_event_url=bms_event_url,
@@ -484,12 +499,14 @@ async def list_movies(
 
 @app.get("/api/v1/movies/upcoming", response_model=UpcomingMoviesResponse)
 async def list_upcoming_movies(
+    response: Response,
     language: str | None = Query(default=None),
     regional_only: bool = Query(default=True),
     force_refresh: bool = Query(default=False),
     db: AsyncSession = Depends(get_db),
 ) -> UpcomingMoviesResponse:
     """Fetch India upcoming releases from TMDB `/movie/upcoming` with 1-6h in-memory TTL cache."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     lang_key = language.strip().lower() if language and language.strip() else "ALL"
     scope_key = "reg" if regional_only else "all"
     cache_key = f"{lang_key}:{scope_key}"

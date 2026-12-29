@@ -1,6 +1,7 @@
 import {
   getCacheSnapshot,
   invalidateCacheByPrefix,
+  peekCached,
   setCached,
 } from "@/lib/cache";
 import type {
@@ -122,10 +123,20 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return requestJson<HealthResponse>("/api/v1/health", { signal });
 }
 
+export function peekCachedProfiles(): ComfortProfile[] | null {
+  return peekCached<ComfortProfile[]>("profiles:all");
+}
+
 export function fetchProfiles(
   opts: SWROptions<ComfortProfile[]> = {}
 ): Promise<ComfortProfile[]> {
   return fetchWithSWR<ComfortProfile[]>("profiles:all", "/api/v1/profiles", opts);
+}
+
+export function peekCachedMovies(language?: string): Movie[] | null {
+  const langKey =
+    language && language !== "ALL" ? language.trim().toLowerCase() : "ALL";
+  return peekCached<Movie[]>(`movies:${langKey}`);
 }
 
 export function fetchMovies(
@@ -137,6 +148,14 @@ export function fetchMovies(
   const qs =
     langKey !== "ALL" ? `?language=${encodeURIComponent(langKey)}` : "";
   return fetchWithSWR<Movie[]>(`movies:${langKey}`, `/api/v1/movies${qs}`, opts);
+}
+
+export function peekCachedUpcomingMovies(
+  language?: string
+): UpcomingMoviesResponse | null {
+  const langKey =
+    language && language !== "ALL" ? language.trim().toLowerCase() : "ALL";
+  return peekCached<UpcomingMoviesResponse>(`upcoming:${langKey}`);
 }
 
 export function fetchUpcomingMovies(
@@ -198,6 +217,14 @@ export function fetchCinemaSchedule(
     `/api/v1/cinemas/${encodeURIComponent(venueId)}/schedule${qs}`,
     opts
   );
+}
+
+export function peekCachedMovieShowtimes(
+  movieId: string,
+  date?: string
+): MovieShowtimesResponse | null {
+  const dateKey = date || "today";
+  return peekCached<MovieShowtimesResponse>(`showtimes:${movieId}:${dateKey}`);
 }
 
 export function fetchMovieShowtimes(

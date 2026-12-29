@@ -39,6 +39,10 @@ import {
   fetchMovies,
   fetchProfiles,
   fetchUpcomingMovies,
+  peekCachedMovieShowtimes,
+  peekCachedMovies,
+  peekCachedProfiles,
+  peekCachedUpcomingMovies,
   scoreGroupSeats,
   scoreSeats,
 } from "@/lib/api";
@@ -89,19 +93,17 @@ function predictBookMyShowDeepLink(params: {
   upcomingMovie?: UpcomingMovie | null;
   slot?: ShowtimeSlot | null;
   showDate?: string;
-  cinema?: CinemaShowtimes | null;
 }): string {
-  const { movie, upcomingMovie, slot, showDate, cinema } = params;
-  const isGenericExplore = (url?: string | null) =>
+  const { movie, upcomingMovie, slot, showDate } = params;
+  const isGenericOrTheatreOnly = (url?: string | null) =>
     !url ||
     url.includes("/explore/") ||
-    url === "https://in.bookmyshow.com" ||
-    url === "https://in.bookmyshow.com/coimbatore/cinemas";
+    url.includes("/cinemas/") ||
+    url === "https://in.bookmyshow.com";
 
   if (
     slot?.bms_showtime_url &&
-    !isGenericExplore(slot.bms_showtime_url) &&
-    !slot.bms_showtime_url.includes("/cinemas/")
+    !isGenericOrTheatreOnly(slot.bms_showtime_url)
   ) {
     return slot.bms_showtime_url;
   }
@@ -116,14 +118,8 @@ function predictBookMyShowDeepLink(params: {
     }
     return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${movie.bms_movie_code}`;
   }
-  if (movie?.bms_movie_url && !isGenericExplore(movie.bms_movie_url) && movie.bms_movie_code) {
+  if (movie?.bms_movie_url && !isGenericOrTheatreOnly(movie.bms_movie_url)) {
     return movie.bms_movie_url;
-  }
-  if (cinema?.bms_venue_url && !isGenericExplore(cinema.bms_venue_url)) {
-    return cinema.bms_venue_url;
-  }
-  if (slot?.bms_showtime_url && !isGenericExplore(slot.bms_showtime_url)) {
-    return slot.bms_showtime_url;
   }
   const slugSource = movie ?? upcomingMovie;
   if (slugSource) {
@@ -231,39 +227,74 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     const controller = new AbortController();
 
     async function loadInitial() {
+      const force = reloadTick > 0;
+      const warmProfiles = !force ? peekCachedProfiles() : null;
+      const warmMovies = !force ? peekCachedMovies() : null;
+      const warmUpcoming = !force ? peekCachedUpcomingMovies() : null;
+
+      if (warmProfiles && warmProfiles.length > 0) {
+        setProfiles(warmProfiles);
+        setSelectedProfileCode((prev) => prev ?? warmProfiles[0]?.code ?? null);
+        setProfilesLoading(false);
+      } else {
+        setProfilesLoading(true);
+      }
+
+      if (warmMovies && warmMovies.length > 0) {
+        setMovies(warmMovies);
+        setMoviesLoading(false);
+      } else {
+        setMoviesLoading(true);
+      }
+
+      if (warmUpcoming) {
+        setUpcomingData(warmUpcoming);
+        setUpcomingLoading(false);
+      } else {
+        setUpcomingLoading(true);
+      }
+
       setHealthLoading(true);
       setHealthError(false);
-      setMoviesLoading(true);
       setMoviesError(null);
-      setUpcomingLoading(true);
       setUpcomingError(null);
-      setProfilesLoading(true);
       setProfilesError(null);
 
-      const force = reloadTick > 0;
+      type Result<T> = { ok: true; value: T } | { ok: false; reason: unknown };
+      const wrap = <T,>(p: Promise<T>): Promise<Result<T>> =>
+        p
+          .then((value) => ({ ok: true as const, value }))
+          .catch((reason: unknown) => ({ ok: false as const, reason }));
+
       const [healthRes, profilesRes, moviesRes, upcomingRes] =
-        await Promise.allSettled([
-          fetchHealth(controller.signal),
-          fetchProfiles({
-            signal: controller.signal,
-            forceRefresh: force,
-            onRevalidated: (freshProfiles) => setProfiles(freshProfiles),
-          }),
-          fetchMovies(undefined, {
-            signal: controller.signal,
-            forceRefresh: force,
-            onRevalidated: (freshMovies) => setMovies(freshMovies),
-          }),
-          fetchUpcomingMovies(undefined, {
-            signal: controller.signal,
-            forceRefresh: force,
-            onRevalidated: (freshUpcoming) => setUpcomingData(freshUpcoming),
-          }),
+        await Promise.all([
+          wrap(fetchHealth(controller.signal)),
+          wrap(
+            fetchProfiles({
+              signal: controller.signal,
+              forceRefresh: force,
+              onRevalidated: (freshProfiles) => setProfiles(freshProfiles),
+            })
+          ),
+          wrap(
+            fetchMovies(undefined, {
+              signal: controller.signal,
+              forceRefresh: force,
+              onRevalidated: (freshMovies) => setMovies(freshMovies),
+            })
+          ),
+          wrap(
+            fetchUpcomingMovies(undefined, {
+              signal: controller.signal,
+              forceRefresh: force,
+              onRevalidated: (freshUpcoming) => setUpcomingData(freshUpcoming),
+            })
+          ),
         ]);
 
       if (controller.signal.aborted) return;
 
-      if (healthRes.status === "fulfilled") {
+      if (healthRes.ok) {
         setHealth(healthRes.value);
         setHealthError(false);
       } else {
@@ -272,7 +303,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       }
       setHealthLoading(false);
 
-      if (profilesRes.status === "fulfilled") {
+      if (profilesRes.ok) {
         setProfiles(profilesRes.value);
         setProfilesError(null);
         setSelectedProfileCode(
@@ -291,7 +322,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
             )
           );
         }
-      } else {
+      } else if (!warmProfiles?.length) {
         setProfilesError(
           profilesRes.reason instanceof ApiError
             ? profilesRes.reason.message
@@ -300,10 +331,10 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       }
       setProfilesLoading(false);
 
-      if (moviesRes.status === "fulfilled") {
+      if (moviesRes.ok) {
         setMovies(moviesRes.value);
         setMoviesError(null);
-      } else {
+      } else if (!warmMovies?.length) {
         setMoviesError(
           moviesRes.reason instanceof ApiError
             ? moviesRes.reason.message
@@ -312,10 +343,10 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       }
       setMoviesLoading(false);
 
-      if (upcomingRes.status === "fulfilled") {
+      if (upcomingRes.ok) {
         setUpcomingData(upcomingRes.value);
         setUpcomingError(null);
-      } else {
+      } else if (!warmUpcoming) {
         setUpcomingError(
           upcomingRes.reason instanceof ApiError
             ? upcomingRes.reason.message
@@ -367,7 +398,19 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     const controller = new AbortController();
 
     async function loadShowtimes() {
-      setShowtimesLoading(true);
+      const warmShowtimes =
+        layoutRefreshTick === 0
+          ? peekCachedMovieShowtimes(selectedMovie!.id, selectedDate || undefined)
+          : null;
+      if (warmShowtimes) {
+        setShowtimesData(warmShowtimes);
+        if (!selectedDate) {
+          setSelectedDate(warmShowtimes.date);
+        }
+        setShowtimesLoading(false);
+      } else {
+        setShowtimesLoading(true);
+      }
       setShowtimesError(null);
       try {
         const res = await fetchMovieShowtimes(
@@ -387,11 +430,13 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         if (err instanceof DOMException && err.name === "AbortError") {
           return;
         }
-        setShowtimesError(
-          err instanceof ApiError
-            ? err.message
-            : "Failed to load Coimbatore theatres & showtimes."
-        );
+        if (!warmShowtimes) {
+          setShowtimesError(
+            err instanceof ApiError
+              ? err.message
+              : "Failed to load Coimbatore theatres & showtimes."
+          );
+        }
       } finally {
         if (!controller.signal.aborted) {
           setShowtimesLoading(false);
@@ -797,7 +842,6 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
       showDate: selectedDate,
-      cinema: selectedCinema,
     });
 
     const lines = [
@@ -831,7 +875,6 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
       showDate: selectedDate,
-      cinema: selectedCinema,
     });
 
     const hasSeats = seatsToSend.length > 0;

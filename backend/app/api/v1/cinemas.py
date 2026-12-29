@@ -7,7 +7,7 @@ import re
 from typing import Any, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, status
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -21,6 +21,9 @@ from app.services.cache import (
     movie_showtimes_cache,
 )
 from app.services.geometry_builder import FT_TO_M, build_auditorium_seats
+from app.services.sync_movies import normalize_tmdb_image_url
+
+PUBLIC_CACHE_CONTROL = "public, max-age=300, stale-while-revalidate=600"
 from app.services.seed_coimbatore import (
     CINEMA_META_BY_NAME,
     COIMBATORE_CINEMAS,
@@ -517,10 +520,12 @@ def _match_venue_by_lookup(
 
 @router.get("/cinemas", response_model=list[CinemaOut])
 async def list_cinemas(
+    response: Response,
     city: str = Query(default="Coimbatore"),
     db: AsyncSession = Depends(get_db),
 ) -> list[CinemaOut]:
     """Return Coimbatore cinemas with per-theatre real numbered screens (TTL cached)."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     normalized = city.strip().lower()
     if normalized not in ("coimbatore", "cbe"):
         return []
@@ -543,9 +548,11 @@ async def list_cinemas(
 @router.get("/cinemas/{venue_id}/screens", response_model=CinemaScreensResponse)
 async def get_cinema_screens(
     venue_id: str,
+    response: Response,
     db: AsyncSession = Depends(get_db),
 ) -> CinemaScreensResponse:
     """Return screens belonging ONLY to the requested Coimbatore cinema (TTL cached)."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     cache_key = _slugify(venue_id)
     cached = await cinema_screens_cache.get(cache_key)
     if cached is not None:
@@ -587,10 +594,12 @@ async def get_cinema_screens(
 @router.get("/cinemas/{venue_id}/schedule", response_model=CinemaScheduleResponse)
 async def get_cinema_schedule(
     venue_id: str,
+    response: Response,
     date_param: str | None = Query(default=None, alias="date"),
     db: AsyncSession = Depends(get_db),
 ) -> CinemaScheduleResponse:
     """Return full Screen 1..N schedule & movie-to-screen mapping for one Coimbatore theatre."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     target_date = _parse_date_or_422(date_param)
     target_date_str = target_date.isoformat()
     cache_key = f"{_slugify(venue_id)}:{target_date_str}"
@@ -685,7 +694,7 @@ async def get_cinema_schedule(
                     "slug": row["slug"],
                     "language": row["language"],
                     "duration_min": int(row["duration_min"]),
-                    "poster_url": row["poster_url"],
+                    "poster_url": normalize_tmdb_image_url(row["poster_url"]),
                     "bms_movie_code": row["bms_movie_code"],
                     "bms_movie_url": bms_movie_url,
                     "showtimes": [],
@@ -796,7 +805,7 @@ async def get_cinema_schedule(
                     "slug": movie["slug"],
                     "language": movie["language"],
                     "duration_min": int(movie["duration_min"]),
-                    "poster_url": movie["poster_url"],
+                    "poster_url": normalize_tmdb_image_url(movie["poster_url"]),
                     "bms_movie_code": movie.get("bms_movie_code"),
                     "bms_movie_url": bms_movie_url,
                     "showtimes": slots,
@@ -900,10 +909,12 @@ async def get_cinema_schedule(
 @router.get("/movies/{movie_id}/showtimes", response_model=MovieShowtimesResponse)
 async def get_movie_showtimes(
     movie_id: str,
+    response: Response,
     date_param: str | None = Query(default=None, alias="date"),
     db: AsyncSession = Depends(get_db),
 ) -> MovieShowtimesResponse:
     """Return exact mapped screen showtimes and BookMyShow deep links per cinema (TTL cached)."""
+    response.headers["Cache-Control"] = PUBLIC_CACHE_CONTROL
     movie_uuid = _parse_uuid_or_422(movie_id, "movie_id")
     target_date = _parse_date_or_422(date_param)
     target_date_str = target_date.isoformat()

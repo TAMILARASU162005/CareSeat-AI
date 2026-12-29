@@ -575,7 +575,7 @@ async def bookmyshow_handoff(
         build_bookmyshow_venue_url(
             venue_clean, payload.show_date, venue_bms_url=venue_bms_url
         )
-        if venue_clean
+        if venue_clean and not (resolved_title or movie_bms_code or movie_bms_url)
         else None
     )
     movie_direct_url: str | None = None

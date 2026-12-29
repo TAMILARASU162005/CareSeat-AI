@@ -21,8 +21,23 @@ logger = logging.getLogger(__name__)
 
 ENV_PATH = Path(__file__).resolve().parent.parent.parent / ".env"
 TMDB_BASE_URL = "https://api.themoviedb.org"
-TMDB_IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w500"
-TMDB_BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w780"
+TMDB_IMAGE_BASE_URL = "https://image.tmdb.org/t/p/w342"
+TMDB_BACKDROP_BASE_URL = "https://image.tmdb.org/t/p/w342"
+_TMDB_SIZE_PATTERN = re.compile(
+    r"^(https?://image\.tmdb\.org/t/p/)(?:original|w\d+)(/.+)$",
+    re.IGNORECASE,
+)
+
+
+def normalize_tmdb_image_url(url: Any, size: str = "w342") -> str | None:
+    """Rewrite TMDB image URLs (original/w780/w500) cleanly to fast `w342` thumbnails."""
+    if not isinstance(url, str) or not url.strip():
+        return None
+    clean = url.strip()
+    match = _TMDB_SIZE_PATTERN.match(clean)
+    if match:
+        return f"{match.group(1)}{size}{match.group(2)}"
+    return clean
 NOW_PLAYING_PAGES = (1, 2)
 UPCOMING_PAGES = (1, 2)
 REGIONAL_UPCOMING_LANGUAGES: tuple[str, ...] = ("ta", "en", "hi", "ml", "te", "kn")
@@ -200,7 +215,7 @@ def _parse_release_date(raw_date: Any) -> date | None:
 
 
 def _build_poster_url(poster_path: Any) -> str | None:
-    """Build a full w500 TMDB poster URL when poster_path is available."""
+    """Build a fast w342 TMDB poster URL when poster_path is available."""
     if not isinstance(poster_path, str) or not poster_path.strip():
         return None
     clean_path = poster_path.strip()
