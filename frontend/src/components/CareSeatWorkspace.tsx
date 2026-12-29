@@ -104,25 +104,47 @@ function isVerifiedBookMyShowUrl(url?: string | null): url is string {
   return BMS_ET_CODE_REGEX.test(url);
 }
 
+function applyDateToVerifiedBuyticketsUrl(
+  verifiedUrl: string,
+  showDate?: string
+): string {
+  const clean = verifiedUrl.trim();
+  if (!showDate || !/^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
+    return clean;
+  }
+  if (!clean.toLowerCase().includes("/buytickets/")) {
+    return clean;
+  }
+  const yyyymmdd = showDate.replaceAll("-", "");
+  if (/\/\d{8}\/?$/.test(clean)) {
+    return clean.replace(/\/\d{8}\/?$/, `/${yyyymmdd}`);
+  }
+  if (clean.replace(/\/+$/, "").endsWith("-MT")) {
+    return `${clean.replace(/\/+$/, "")}/${yyyymmdd}`;
+  }
+  return clean;
+}
+
 function predictBookMyShowDeepLink(params: {
   movie: Movie | null;
   upcomingMovie?: UpcomingMovie | null;
   slot?: ShowtimeSlot | null;
+  showDate?: string;
 }): string {
-  const { movie, upcomingMovie, slot } = params;
+  const { movie, upcomingMovie, slot, showDate } = params;
   // Strictly allow only already-verified DB URLs containing a real /ET\d{6,}/ event code.
-  // Never build guessed /buytickets/ or /movies/ URLs from slugs, titles, or TMDB IDs.
+  // Appends selected YYYYMMDD dynamically when the stored URL is a verified /buytickets/ base URL.
   if (isVerifiedBookMyShowUrl(slot?.bms_showtime_url)) {
-    return slot.bms_showtime_url;
+    return applyDateToVerifiedBuyticketsUrl(slot.bms_showtime_url, showDate);
   }
   if (isVerifiedBookMyShowUrl(movie?.bms_movie_url)) {
-    return movie.bms_movie_url;
+    return applyDateToVerifiedBuyticketsUrl(movie.bms_movie_url, showDate);
   }
   if (isVerifiedBookMyShowUrl(movie?.bms_event_url)) {
-    return movie.bms_event_url;
+    return applyDateToVerifiedBuyticketsUrl(movie.bms_event_url, showDate);
   }
   if (isVerifiedBookMyShowUrl(upcomingMovie?.bms_movie_url)) {
-    return upcomingMovie.bms_movie_url;
+    return applyDateToVerifiedBuyticketsUrl(upcomingMovie.bms_movie_url, showDate);
   }
   return BMS_EXPLORE_COIMBATORE;
 }
@@ -833,6 +855,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       movie: selectedMovie,
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
+      showDate: selectedDate,
     });
     console.log("BMS Redirect URL:", bmsLink);
 
@@ -866,6 +889,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       movie: selectedMovie,
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
+      showDate: selectedDate,
     });
     console.log("BMS Redirect URL:", targetFallbackUrl);
 
@@ -903,8 +927,9 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         backup_seat_labels: syncBackup,
       });
 
-      const finalUrl = isVerifiedBookMyShowUrl(res.bookmyshow_url)
-        ? res.bookmyshow_url
+      const rawUrl = res.bookmyshow_url;
+      const finalUrl = isVerifiedBookMyShowUrl(rawUrl)
+        ? applyDateToVerifiedBuyticketsUrl(rawUrl, selectedDate)
         : BMS_EXPLORE_COIMBATORE;
       const sanitizedRes: BookMyShowHandoffResponse = {
         ...res,
