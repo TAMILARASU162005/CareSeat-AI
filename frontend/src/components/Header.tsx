@@ -77,45 +77,48 @@ export function Header({
     : t.apiOffline;
 
   return (
-    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#06070b]/85 backdrop-blur-xl">
-      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3.5 sm:px-6 lg:px-8">
-        <div className="flex min-w-0 items-center gap-3">
+    <header className="sticky top-0 z-30 border-b border-white/10 bg-[#06070b]/90 backdrop-blur-xl">
+      <div className="mx-auto flex max-w-7xl items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+        <button
+          type="button"
+          onClick={() => onResetFlow?.()}
+          className="flex min-w-0 items-center gap-3 text-left transition hover:opacity-90"
+        >
           {hasLogo && !logoError ? (
-            <div className="relative h-10 w-10 shrink-0 overflow-hidden rounded-xl border border-blue-400/40 bg-black shadow-[0_0_24px_rgba(59,130,246,0.3)]">
+            <div className="relative h-11 w-12 shrink-0 overflow-hidden rounded-xl border border-amber-400/35 bg-black shadow-[0_0_20px_rgba(245,158,11,0.18)]">
               <Image
                 src="/careseat-logo.png"
-                alt="CareSeat.AI logo"
+                alt="CareSeat AI — Cinema Seat Discovery"
                 fill
-                sizes="40px"
+                sizes="48px"
+                priority
                 className="object-contain p-0.5"
                 onError={() => setLogoError(true)}
               />
             </div>
           ) : (
-            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-blue-400/30 bg-gradient-to-br from-blue-500/25 via-indigo-500/15 to-rose-500/25 shadow-[0_0_24px_rgba(59,130,246,0.28)]">
-              <span className="text-sm font-bold tracking-tight text-white">
-                CS
-              </span>
+            <div className="relative flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 bg-black text-amber-200">
+              <span className="text-sm font-bold tracking-tight">CS</span>
             </div>
           )}
 
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h1 className="truncate text-lg font-bold tracking-tight text-white sm:text-xl">
-                CareSeat<span className="text-blue-400">.AI</span>
+                CareSeat <span className="text-amber-300">AI</span>
               </h1>
-              <span className="hidden rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-emerald-300 md:inline-block">
-                Cinema Ergonomics
+              <span className="hidden rounded-full border border-amber-400/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-amber-200 md:inline-block">
+                Cinema Seat Discovery
               </span>
             </div>
             <p className="hidden truncate text-xs text-zinc-400 sm:block">
               {t.subtitle}
             </p>
           </div>
-        </div>
+        </button>
 
         <div className="flex items-center gap-2 sm:gap-3">
-          {/* Status badge (compact on mobile, detailed on tablet/desktop) */}
+          {/* Status badge */}
           <div className="hidden items-center gap-2 rounded-full border border-white/10 bg-white/[0.04] px-3 py-1.5 text-xs sm:flex">
             <span
               className={`h-2.5 w-2.5 rounded-full ${
@@ -151,7 +154,7 @@ export function Header({
               onClick={() => onToggleUiLang("en")}
               className={`rounded-full px-2.5 py-1 font-medium transition ${
                 uiLang === "en"
-                  ? "bg-blue-500 text-white shadow-[0_0_12px_rgba(59,130,246,0.45)]"
+                  ? "bg-amber-400 text-zinc-950 font-semibold"
                   : "text-zinc-400 hover:text-white"
               }`}
             >
@@ -162,7 +165,7 @@ export function Header({
               onClick={() => onToggleUiLang("ta")}
               className={`rounded-full px-2.5 py-1 font-medium transition ${
                 uiLang === "ta"
-                  ? "bg-blue-500 text-white shadow-[0_0_12px_rgba(59,130,246,0.45)]"
+                  ? "bg-amber-400 text-zinc-950 font-semibold"
                   : "text-zinc-400 hover:text-white"
               }`}
             >
@@ -177,9 +180,9 @@ export function Header({
               aria-expanded={menuOpen}
               aria-haspopup="menu"
               onClick={() => setMenuOpen((prev) => !prev)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
+              className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-semibold transition ${
                 menuOpen
-                  ? "border-blue-400/80 bg-blue-500/20 text-blue-100 shadow-[0_0_16px_rgba(59,130,246,0.3)]"
+                  ? "border-amber-400/80 bg-amber-500/20 text-amber-100 shadow-[0_0_16px_rgba(245,158,11,0.28)]"
                   : "border-white/15 bg-white/[0.05] text-zinc-100 hover:border-white/30 hover:bg-white/10"
               }`}
             >
@@ -224,7 +227,7 @@ export function Header({
                           }}
                           className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs font-medium transition ${
                             active
-                              ? "border border-blue-400/50 bg-blue-500/20 text-blue-100"
+                              ? "border border-amber-400/50 bg-amber-500/20 text-amber-100"
                               : unlocked
                               ? "text-zinc-200 hover:bg-white/[0.07]"
                               : "cursor-not-allowed text-zinc-600"
@@ -234,7 +237,7 @@ export function Header({
                             <span
                               className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
                                 active
-                                  ? "bg-blue-400 text-zinc-950"
+                                  ? "bg-amber-400 text-zinc-950"
                                   : completed
                                   ? "bg-emerald-400 text-zinc-950"
                                   : "bg-white/10 text-zinc-400"
@@ -245,7 +248,7 @@ export function Header({
                             <span>{label}</span>
                           </span>
                           {active && (
-                            <CheckIcon className="h-3.5 w-3.5 text-blue-300" />
+                            <CheckIcon className="h-3.5 w-3.5 text-amber-300" />
                           )}
                         </button>
                       );
@@ -281,7 +284,7 @@ export function Header({
                         onClick={() => onToggleUiLang("en")}
                         className={`rounded-full px-2.5 py-0.5 font-medium transition ${
                           uiLang === "en"
-                            ? "bg-blue-500 text-white"
+                            ? "bg-amber-400 text-zinc-950 font-semibold"
                             : "text-zinc-400 hover:text-white"
                         }`}
                       >
@@ -292,7 +295,7 @@ export function Header({
                         onClick={() => onToggleUiLang("ta")}
                         className={`rounded-full px-2.5 py-0.5 font-medium transition ${
                           uiLang === "ta"
-                            ? "bg-blue-500 text-white"
+                            ? "bg-amber-400 text-zinc-950 font-semibold"
                             : "text-zinc-400 hover:text-white"
                         }`}
                       >

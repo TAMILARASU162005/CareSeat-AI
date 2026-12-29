@@ -410,6 +410,7 @@ export interface BookMyShowHandoffRequest {
 
 export interface BookMyShowHandoffResponse {
   bookmyshow_url: string;
+  venue_bookmyshow_url?: string | null;
   deep_link_type?: string;
   has_selected_seats: boolean;
   copy_text: string;

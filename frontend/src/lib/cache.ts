@@ -1,19 +1,30 @@
-const STORAGE_PREFIX = "careseat:v1:";
-export const DEFAULT_CLIENT_CACHE_TTL_MS = 8 * 60 * 1000;
+const STORAGE_PREFIX = "careseat:v2:";
+export const DEFAULT_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
+export const STALE_WHILE_REVALIDATE_MS = 30 * 60 * 1000;
 
 interface CacheEnvelope<T> {
+  updatedAt: number;
   expiresAt: number;
+  staleUntil: number;
   data: T;
+}
+
+export interface CacheSnapshot<T> {
+  data: T;
+  isFresh: boolean;
 }
 
 const memoryCache = new Map<string, CacheEnvelope<unknown>>();
 
-export function getCached<T>(key: string): T | null {
+export function getCacheSnapshot<T>(key: string): CacheSnapshot<T> | null {
   const now = Date.now();
   const mem = memoryCache.get(key) as CacheEnvelope<T> | undefined;
   if (mem) {
-    if (now < mem.expiresAt) {
-      return mem.data;
+    if (now < mem.staleUntil) {
+      return {
+        data: mem.data,
+        isFresh: now < mem.expiresAt,
+      };
     }
     memoryCache.delete(key);
   }
@@ -26,15 +37,23 @@ export function getCached<T>(key: string): T | null {
     const raw = window.localStorage.getItem(`${STORAGE_PREFIX}${key}`);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as CacheEnvelope<T>;
-    if (!parsed || typeof parsed.expiresAt !== "number" || now >= parsed.expiresAt) {
+    if (!parsed || typeof parsed.staleUntil !== "number" || now >= parsed.staleUntil) {
       window.localStorage.removeItem(`${STORAGE_PREFIX}${key}`);
       return null;
     }
     memoryCache.set(key, parsed);
-    return parsed.data;
+    return {
+      data: parsed.data,
+      isFresh: now < parsed.expiresAt,
+    };
   } catch {
     return null;
   }
+}
+
+export function getCached<T>(key: string): T | null {
+  const snap = getCacheSnapshot<T>(key);
+  return snap && snap.isFresh ? snap.data : null;
 }
 
 export function setCached<T>(
@@ -42,8 +61,11 @@ export function setCached<T>(
   data: T,
   ttlMs: number = DEFAULT_CLIENT_CACHE_TTL_MS
 ): void {
+  const now = Date.now();
   const envelope: CacheEnvelope<T> = {
-    expiresAt: Date.now() + ttlMs,
+    updatedAt: now,
+    expiresAt: now + ttlMs,
+    staleUntil: now + Math.max(ttlMs, STALE_WHILE_REVALIDATE_MS),
     data,
   };
   memoryCache.set(key, envelope);
@@ -55,7 +77,7 @@ export function setCached<T>(
   try {
     window.localStorage.setItem(`${STORAGE_PREFIX}${key}`, JSON.stringify(envelope));
   } catch {
-    // Ignore storage quota / private browsing restrictions safely
+    // Ignore storage quota or private browsing errors
   }
 }
 

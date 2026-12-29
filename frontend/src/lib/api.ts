@@ -1,5 +1,5 @@
 import {
-  getCached,
+  getCacheSnapshot,
   invalidateCacheByPrefix,
   setCached,
 } from "@/lib/cache";
@@ -76,18 +76,39 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
-async function fetchWithClientCache<T>(
+export interface SWROptions<T> {
+  signal?: AbortSignal;
+  forceRefresh?: boolean;
+  onRevalidated?: (fresh: T) => void;
+}
+
+async function fetchWithSWR<T>(
   cacheKey: string,
   path: string,
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<T> = {}
 ): Promise<T> {
+  const { signal, forceRefresh = false, onRevalidated } = opts;
+
   if (!forceRefresh) {
-    const cached = getCached<T>(cacheKey);
-    if (cached !== null) {
-      return cached;
+    const snap = getCacheSnapshot<T>(cacheKey);
+    if (snap !== null) {
+      if (!snap.isFresh) {
+        // Stale-while-revalidate: serve immediately and refresh quietly in background
+        requestJson<T>(path, { signal })
+          .then((fresh) => {
+            setCached(cacheKey, fresh);
+            if (onRevalidated && !signal?.aborted) {
+              onRevalidated(fresh);
+            }
+          })
+          .catch(() => {
+            // Ignore background refresh failures silently while stale data is usable
+          });
+      }
+      return snap.data;
     }
   }
+
   const fresh = await requestJson<T>(path, { signal });
   setCached(cacheKey, fresh);
   return fresh;
@@ -98,90 +119,70 @@ export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
 }
 
 export function fetchProfiles(
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<ComfortProfile[]> = {}
 ): Promise<ComfortProfile[]> {
-  return fetchWithClientCache<ComfortProfile[]>(
-    "profiles:all",
-    "/api/v1/profiles",
-    signal,
-    forceRefresh
-  );
+  return fetchWithSWR<ComfortProfile[]>("profiles:all", "/api/v1/profiles", opts);
 }
 
 export function fetchMovies(
   language?: string,
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<Movie[]> = {}
 ): Promise<Movie[]> {
   const langKey =
     language && language !== "ALL" ? language.trim().toLowerCase() : "ALL";
   const qs =
     langKey !== "ALL" ? `?language=${encodeURIComponent(langKey)}` : "";
-  return fetchWithClientCache<Movie[]>(
-    `movies:${langKey}`,
-    `/api/v1/movies${qs}`,
-    signal,
-    forceRefresh
-  );
+  return fetchWithSWR<Movie[]>(`movies:${langKey}`, `/api/v1/movies${qs}`, opts);
 }
 
 export function fetchCinemas(
   city = "Coimbatore",
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<Cinema[]> = {}
 ): Promise<Cinema[]> {
   const cityKey = city.trim().toLowerCase();
-  return fetchWithClientCache<Cinema[]>(
+  return fetchWithSWR<Cinema[]>(
     `cinemas:${cityKey}`,
     `/api/v1/cinemas?city=${encodeURIComponent(city)}`,
-    signal,
-    forceRefresh
+    opts
   );
 }
 
 export function fetchCinemaScreens(
   venueId: string,
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<CinemaScreensResponse> = {}
 ): Promise<CinemaScreensResponse> {
-  return fetchWithClientCache<CinemaScreensResponse>(
+  return fetchWithSWR<CinemaScreensResponse>(
     `screens:${venueId}`,
     `/api/v1/cinemas/${encodeURIComponent(venueId)}/screens`,
-    signal,
-    forceRefresh
+    opts
   );
 }
 
 export function fetchCinemaSchedule(
   venueId: string,
   date?: string,
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<CinemaScheduleResponse> = {}
 ): Promise<CinemaScheduleResponse> {
   const dateKey = date || "today";
   const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-  return fetchWithClientCache<CinemaScheduleResponse>(
+  return fetchWithSWR<CinemaScheduleResponse>(
     `schedule:${venueId}:${dateKey}`,
     `/api/v1/cinemas/${encodeURIComponent(venueId)}/schedule${qs}`,
-    signal,
-    forceRefresh
+    opts
   );
 }
 
 export function fetchMovieShowtimes(
   movieId: string,
   date?: string,
-  signal?: AbortSignal,
-  forceRefresh = false
+  opts: SWROptions<MovieShowtimesResponse> = {}
 ): Promise<MovieShowtimesResponse> {
   const dateKey = date || "today";
   const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-  return fetchWithClientCache<MovieShowtimesResponse>(
+  return fetchWithSWR<MovieShowtimesResponse>(
     `showtimes:${movieId}:${dateKey}`,
     `/api/v1/movies/${encodeURIComponent(movieId)}/showtimes${qs}`,
-    signal,
-    forceRefresh
+    opts
   );
 }
 

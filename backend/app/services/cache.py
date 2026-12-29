@@ -6,12 +6,12 @@ from typing import Any
 
 
 def _default_ttl_seconds() -> float:
-    raw = os.getenv("CACHE_TTL_SECONDS", "480").strip()
+    raw = os.getenv("CACHE_TTL_SECONDS", "600").strip()
     try:
         val = float(raw)
         return max(60.0, min(val, 3600.0))
     except ValueError:
-        return 480.0
+        return 600.0
 
 
 class InMemoryTTLCache:

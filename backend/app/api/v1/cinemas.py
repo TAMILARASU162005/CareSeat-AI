@@ -1,4 +1,5 @@
 from datetime import date, datetime, timedelta
+import hashlib
 import hmac
 import json
 import os
@@ -268,7 +269,7 @@ def _build_available_dates() -> list[DateOptionOut]:
     today_ist = datetime.now(IST_TZ).date()
     day_names = ["Today", "Tomorrow"]
     available_dates: list[DateOptionOut] = []
-    for offset in range(3):
+    for offset in range(2):
         dt = today_ist + timedelta(days=offset)
         prefix = day_names[offset] if offset < len(day_names) else dt.strftime("%a")
         available_dates.append(
@@ -915,7 +916,7 @@ async def get_movie_showtimes(
         await db.execute(
             text(
                 """
-                SELECT id, title, slug, bms_slug, bms_movie_code, bms_event_url
+                SELECT id, title, slug, bms_slug, bms_movie_code, bms_movie_url, bms_event_url
                 FROM movies
                 WHERE id = :movie_id
                 """
@@ -934,6 +935,7 @@ async def get_movie_showtimes(
         slug=movie_row["slug"],
         bms_slug=movie_row["bms_slug"],
         bms_movie_code=movie_row["bms_movie_code"],
+        bms_movie_url=movie_row["bms_movie_url"],
         bms_event_url=movie_row["bms_event_url"],
         show_date=target_date_str,
     )
@@ -993,6 +995,7 @@ async def get_movie_showtimes(
             slug=movie_row["slug"],
             bms_slug=movie_row["bms_slug"],
             bms_movie_code=movie_row["bms_movie_code"],
+            bms_movie_url=movie_row["bms_movie_url"],
             bms_event_url=movie_row["bms_event_url"],
             bms_showtime_url=row_dict.get("bms_showtime_url"),
             show_date=target_date_str,
@@ -1024,6 +1027,18 @@ async def get_movie_showtimes(
             )
         )
 
+    # If the movie already has seeded showtimes in DB, return ONLY venues
+    # where it is actually scheduled; otherwise deterministically pick running venues.
+    has_db_schedule = len(showtimes_by_venue) > 0
+    fallback_running_venue_ids: set[UUID] = set()
+    if not has_db_schedule:
+        for idx, venue in enumerate(venues):
+            digest = hashlib.sha256(
+                f"{movie_uuid}:{venue['venue_name']}".encode("utf-8")
+            ).digest()
+            if idx < 4 or digest[0] % 2 == 0:
+                fallback_running_venue_ids.add(venue["venue_id"])
+
     cinemas_out: list[CinemaShowtimesOut] = []
     for venue in venues:
         v_id = venue["venue_id"]
@@ -1032,9 +1047,12 @@ async def get_movie_showtimes(
         cinema_info = _build_venue_out(venue, aud_rows, show_date=target_date_str)
         slots = showtimes_by_venue.get(v_id)
 
+        if has_db_schedule and not slots:
+            continue
+
         if not slots:
-            # Assign only 1-2 specific screens in this venue deterministically
-            # instead of flooding all screens with every fallback movie.
+            if v_id not in fallback_running_venue_ids:
+                continue
             screen_lookup = {str(s.id): s for s in cinema_info.screens}
             picked_dicts = pick_deterministic_screens_for_movie(
                 movie_id=movie_uuid,

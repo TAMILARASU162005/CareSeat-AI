@@ -12,6 +12,7 @@ from uuid import UUID
 from dotenv import load_dotenv
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.middleware.gzip import GZipMiddleware
 import httpx
 from pydantic import BaseModel
 from sqlalchemy import text
@@ -213,6 +214,8 @@ app = FastAPI(title="CareSeat AI API", lifespan=lifespan)
 app.include_router(scoring_router)
 app.include_router(cinemas_router)
 
+app.add_middleware(GZipMiddleware, minimum_size=500)
+
 allowed_origins = _parse_allowed_origins()
 app.add_middleware(
     CORSMiddleware,
@@ -260,6 +263,7 @@ class MovieOut(BaseModel):
 class MovieBmsMappingIn(BaseModel):
     bms_movie_code: str | None = None
     bms_slug: str | None = None
+    bms_movie_url: str | None = None
     bms_event_url: str | None = None
 
 
@@ -362,6 +366,7 @@ async def list_movies(
             title,
             slug,
             bms_slug,
+            bms_movie_url,
             bms_event_url,
             language,
             duration_min,
@@ -383,12 +388,14 @@ async def list_movies(
         bms_slug = row_dict.get("bms_slug") or clean_bms_movie_slug(
             row_dict["title"], row_dict.get("slug")
         )
+        stored_bms_movie_url = row_dict.get("bms_movie_url")
         bms_event_url = row_dict.get("bms_event_url")
-        bms_movie_url, _ = build_bookmyshow_movie_url(
+        resolved_bms_movie_url, _ = build_bookmyshow_movie_url(
             movie_title=row_dict["title"],
             slug=row_dict.get("slug"),
             bms_slug=bms_slug,
             bms_movie_code=row_dict.get("bms_movie_code"),
+            bms_movie_url=stored_bms_movie_url,
             bms_event_url=bms_event_url,
         )
         movies.append(
@@ -407,7 +414,7 @@ async def list_movies(
                 bms_movie_code=row_dict.get("bms_movie_code"),
                 bms_slug=bms_slug,
                 bms_event_url=bms_event_url,
-                bms_movie_url=bms_movie_url,
+                bms_movie_url=resolved_bms_movie_url,
             )
         )
     await movies_cache.set(lang_key, [m.model_dump(mode="json") for m in movies])
@@ -516,6 +523,16 @@ async def update_movie_bms_mapping(
     )
     code_clean = payload.bms_movie_code.strip() if payload.bms_movie_code else None
     event_url_clean = payload.bms_event_url.strip() if payload.bms_event_url else None
+    movie_url_clean = payload.bms_movie_url.strip() if payload.bms_movie_url else None
+
+    movie_bms_url, url_type = build_bookmyshow_movie_url(
+        movie_title=movie_row["title"],
+        slug=movie_row["slug"],
+        bms_slug=clean_slug,
+        bms_movie_code=code_clean,
+        bms_movie_url=movie_url_clean,
+        bms_event_url=event_url_clean,
+    )
 
     await db.execute(
         text(
@@ -523,6 +540,7 @@ async def update_movie_bms_mapping(
             UPDATE movies
             SET bms_movie_code = :bms_movie_code,
                 bms_slug = :bms_slug,
+                bms_movie_url = :bms_movie_url,
                 bms_event_url = :bms_event_url
             WHERE id = :movie_id
             """
@@ -531,15 +549,9 @@ async def update_movie_bms_mapping(
             "movie_id": movie_uuid,
             "bms_movie_code": code_clean,
             "bms_slug": clean_slug,
+            "bms_movie_url": movie_url_clean or movie_bms_url,
             "bms_event_url": event_url_clean,
         },
-    )
-    movie_bms_url, url_type = build_bookmyshow_movie_url(
-        movie_title=movie_row["title"],
-        slug=movie_row["slug"],
-        bms_slug=clean_slug,
-        bms_movie_code=code_clean,
-        bms_event_url=event_url_clean,
     )
     await db.execute(
         text(

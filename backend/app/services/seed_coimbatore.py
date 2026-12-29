@@ -110,6 +110,7 @@ def build_bookmyshow_movie_url(
     slug: str | None = None,
     bms_slug: str | None = None,
     bms_movie_code: str | None = None,
+    bms_movie_url: str | None = None,
     bms_event_url: str | None = None,
     bms_showtime_url: str | None = None,
     show_date: str | None = None,
@@ -123,6 +124,17 @@ def build_bookmyshow_movie_url(
         except ValueError:
             yyyymmdd = None
 
+    def _apply_date(url_val: str) -> str:
+        clean_url = url_val.strip()
+        if yyyymmdd and "/buytickets/" in clean_url.lower():
+            if re.search(r"/\d{8}/?$", clean_url):
+                return re.sub(r"/\d{8}/?$", f"/{yyyymmdd}", clean_url)
+            if clean_url.rstrip("/").endswith("-MT") or re.search(
+                r"/[A-Z0-9]{3,6}/?$", clean_url
+            ):
+                return f"{clean_url.rstrip('/')}/{yyyymmdd}"
+        return clean_url
+
     # 1. Explicit showtime deep-link stored on `showtimes`
     if isinstance(bms_showtime_url, str) and bms_showtime_url.strip():
         st_url = bms_showtime_url.strip()
@@ -132,12 +144,7 @@ def build_bookmyshow_movie_url(
             and "/cinemas/" not in lower_st
             and "/explore/" not in lower_st
         ):
-            if yyyymmdd:
-                if re.search(r"/\d{8}/?$", st_url):
-                    st_url = re.sub(r"/\d{8}/?$", f"/{yyyymmdd}", st_url)
-                elif st_url.rstrip("/").endswith("-MT"):
-                    st_url = f"{st_url.rstrip('/')}/{yyyymmdd}"
-            return st_url, "showtime_deep_link"
+            return _apply_date(st_url), "showtime_deep_link"
 
     # 2. Exact BookMyShow event code (`ET00...`) -> Coimbatore buytickets or movie page
     code_clean = (bms_movie_code or "").strip()
@@ -148,22 +155,19 @@ def build_bookmyshow_movie_url(
                 f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{code_clean}-MT/{yyyymmdd}",
                 "movie_coimbatore_buytickets",
             )
+        if isinstance(bms_movie_url, str) and bms_movie_url.strip():
+            return _apply_date(bms_movie_url), "movie_coimbatore_event"
         if isinstance(bms_event_url, str) and bms_event_url.strip():
-            return bms_event_url.strip(), "movie_coimbatore_event"
+            return _apply_date(bms_event_url), "movie_coimbatore_event"
         return (
             f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{code_clean}",
             "movie_coimbatore_event",
         )
 
-    # 3. Stored direct BookMyShow event URL on `movies`
-    if isinstance(bms_event_url, str) and bms_event_url.strip():
-        ev_url = bms_event_url.strip()
-        if yyyymmdd and "/buytickets/" in ev_url.lower():
-            if re.search(r"/\d{8}/?$", ev_url):
-                ev_url = re.sub(r"/\d{8}/?$", f"/{yyyymmdd}", ev_url)
-            elif ev_url.rstrip("/").endswith("-MT"):
-                ev_url = f"{ev_url.rstrip('/')}/{yyyymmdd}"
-        return ev_url, "movie_coimbatore_event"
+    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies`
+    for direct_url in (bms_movie_url, bms_event_url):
+        if isinstance(direct_url, str) and direct_url.strip():
+            return _apply_date(direct_url), "movie_coimbatore_event"
 
     # 4. Fallback for movie without BMS event code: exact movie Coimbatore search/listing
     if movie_title and movie_title.strip():
@@ -702,8 +706,8 @@ def assign_movies_to_theatre_screens(
 ) -> dict[int, list[dict[str, Any]]]:
     """Map active movies cleanly to numbered screens (`screen_index -> [movie_rows]`).
 
-    Ensures multi-screen theatres show distinct active movies across screens
-    (instead of showing all movies identically on every screen).
+    Ensures each theatre showcases only its scheduled subset of Coimbatore movies
+    and each screen maps to 1-2 movies rather than broadcasting one film on all screens.
     """
     if not screens or not movies:
         return {}
@@ -711,26 +715,28 @@ def assign_movies_to_theatre_screens(
     num_screens = len(screens)
     mapping: dict[int, list[dict[str, Any]]] = {idx: [] for idx in range(num_screens)}
 
+    digest = hashlib.sha256(venue_name.encode("utf-8")).digest()
+
     if num_screens == 1:
-        # Single-screen venue rotates top 1-2 active movies across the day
-        for movie in movies[: min(2, len(movies))]:
-            mapping[0].append(movie)
+        # Single-screen venue rotates 2 deterministic active movies
+        start_idx = digest[0] % len(movies)
+        mapping[0].append(movies[start_idx])
+        if len(movies) > 1:
+            second_idx = (start_idx + 1 + (digest[1] % (len(movies) - 1))) % len(movies)
+            mapping[0].append(movies[second_idx])
         return mapping
 
-    # Each screen gets a clear primary active movie; popular lead releases may also
-    # occupy a secondary large-format/high-capacity hall cleanly.
-    pool = movies[: min(len(movies), max(num_screens, 5))]
+    # Large/medium multiplexes rotate across active films with venue-specific ordering
+    # so different Coimbatore theatres feature distinct lineups while Broadway/major halls
+    # give prominent releases at most 2 screens (never all 6-9 screens).
+    offset = 0 if "Broadway" in venue_name else (digest[0] % len(movies))
+    rotated = movies[offset:] + movies[:offset]
+    pool_limit = min(len(rotated), max(num_screens, 4))
+    pool = rotated[:pool_limit]
+
     for s_idx in range(num_screens):
         primary = pool[s_idx % len(pool)]
         mapping[s_idx].append(primary)
-
-    # Guarantee top min(num_screens, 5) active movies play in this theatre cleanly
-    covered_ids = {m["id"] for lst in mapping.values() for m in lst}
-    for m_idx, movie in enumerate(pool):
-        if movie["id"] not in covered_ids:
-            target_screen = (m_idx * 2) % num_screens
-            mapping[target_screen].append(movie)
-            covered_ids.add(movie["id"])
 
     return mapping
 
@@ -746,7 +752,8 @@ async def ensure_auditorium_columns(db: AsyncSession) -> bool:
             """
             ALTER TABLE movies
                 ADD COLUMN IF NOT EXISTS bms_slug varchar(255),
-                ADD COLUMN IF NOT EXISTS bms_event_url text
+                ADD COLUMN IF NOT EXISTS bms_event_url text,
+                ADD COLUMN IF NOT EXISTS bms_movie_url text
             """
         )
     )
@@ -824,7 +831,32 @@ async def ensure_auditorium_columns(db: AsyncSession) -> bool:
             )
         )
     ).scalar_one()
-    return bool(missing_screen_nums)
+
+    today_ist = datetime.now(IST_TZ).date()
+    has_legacy_broadcast_showtimes = (
+        await db.execute(
+            text(
+                """
+                SELECT (
+                    (SELECT COUNT(*) FROM movies WHERE is_active = TRUE) >= 5
+                    AND EXISTS (
+                        SELECT 1
+                        FROM showtimes s
+                        JOIN auditoriums a ON a.id = s.auditorium_id
+                        JOIN venues v ON v.id = a.venue_id
+                        WHERE v.city_code = 'COIMBATORE'
+                          AND (s.start_time AT TIME ZONE 'Asia/Kolkata')::date >= :today_ist
+                        GROUP BY v.id, s.movie_id, (s.start_time AT TIME ZONE 'Asia/Kolkata')::date
+                        HAVING COUNT(DISTINCT a.id) >= 5
+                    )
+                )
+                """
+            ),
+            {"today_ist": today_ist},
+        )
+    ).scalar_one()
+
+    return bool(missing_screen_nums or has_legacy_broadcast_showtimes)
 
 
 async def seed_coimbatore_data(
@@ -1093,7 +1125,7 @@ async def _seed_with_session(
                 await db.execute(
                     text(
                         """
-                        SELECT id, title, slug, bms_slug, bms_movie_code, bms_event_url
+                        SELECT id, title, slug, bms_slug, bms_movie_code, bms_movie_url, bms_event_url
                         FROM movies
                         WHERE is_active = TRUE
                         ORDER BY release_date DESC NULLS LAST, title ASC
@@ -1165,6 +1197,7 @@ async def _seed_with_session(
                                 slug=movie["slug"],
                                 bms_slug=movie.get("bms_slug"),
                                 bms_movie_code=movie.get("bms_movie_code"),
+                                bms_movie_url=movie.get("bms_movie_url"),
                                 bms_event_url=movie.get("bms_event_url"),
                                 show_date=target_date.isoformat(),
                                 venue_name=cinema["name"],
