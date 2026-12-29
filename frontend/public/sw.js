@@ -1,8 +1,7 @@
-const STATIC_CACHE = "careseat-static-v1";
-const API_CACHE = "careseat-api-v1";
+const STATIC_CACHE = "careseat-static-v4";
+const API_CACHE = "careseat-api-v4";
 
 const PRECACHE_URLS = [
-  "/",
   "/manifest.json",
   "/careseat-logo.png",
   "/icons/icon-192x192.png",
@@ -43,12 +42,12 @@ self.addEventListener("fetch", (event) => {
 
   const url = new URL(request.url);
 
-  // Network-first with offline cache fallback for CareSeat GET API routes
-  if (url.pathname.startsWith("/api/v1/")) {
+  // Network-first for HTML navigations & API requests so code/URL fixes apply immediately
+  if (request.mode === "navigate" || url.pathname.startsWith("/api/v1/")) {
     event.respondWith(
       fetch(request)
         .then((response) => {
-          if (response.ok) {
+          if (response.ok && url.pathname.startsWith("/api/v1/")) {
             const cloned = response.clone();
             caches.open(API_CACHE).then((cache) => cache.put(request, cloned));
           }
@@ -58,7 +57,7 @@ self.addEventListener("fetch", (event) => {
           caches.match(request).then((cached) => {
             if (cached) return cached;
             return new Response(
-              JSON.stringify({ detail: "Offline and no cached API response available" }),
+              JSON.stringify({ detail: "Offline and no cached response available" }),
               {
                 status: 503,
                 headers: { "Content-Type": "application/json" },
@@ -70,7 +69,7 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Same-origin static assets & shell: stale-while-revalidate
+  // Same-origin static assets (icons/images/fonts): stale-while-revalidate
   if (url.origin === self.location.origin) {
     event.respondWith(
       caches.match(request).then((cached) => {

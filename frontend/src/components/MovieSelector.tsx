@@ -547,6 +547,12 @@ export function MovieSelector({
                   href={getUpcomingBookMyShowUrl(inspectedUpcoming)}
                   target="_blank"
                   rel="noopener noreferrer"
+                  onClick={() =>
+                    console.log(
+                      "BMS Redirect URL:",
+                      getUpcomingBookMyShowUrl(inspectedUpcoming)
+                    )
+                  }
                   className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-blue-500 px-5 py-2.5 text-xs font-bold text-white shadow-[0_0_24px_rgba(244,63,94,0.3)] transition hover:brightness-110"
                 >
                   <span>{t.upcomingCheckBmsCta}</span>

@@ -32,6 +32,20 @@ function formatDeepLinkBadge(deepLinkType?: string): string | null {
   }
 }
 
+function getSafeBookMyShowUrl(rawUrl?: string | null): string {
+  const url = rawUrl?.trim() ?? "";
+  if (
+    url.startsWith("https://in.bookmyshow.com/") &&
+    !url.toLowerCase().includes("/explore/") &&
+    !url.toLowerCase().includes("/cinemas/") &&
+    /\/buytickets\/|\/movies\//i.test(url) &&
+    /ET\d{6,}/i.test(url)
+  ) {
+    return url;
+  }
+  return "https://in.bookmyshow.com/explore/movies-coimbatore";
+}
+
 export function HandoffConfirmationModal({
   uiLang,
   handoff,
@@ -40,6 +54,12 @@ export function HandoffConfirmationModal({
   const t = UI_COPY[uiLang];
   const [copied, setCopied] = useState(false);
   const linkBadge = formatDeepLinkBadge(handoff.deep_link_type);
+  const safePrimaryUrl = getSafeBookMyShowUrl(handoff.bookmyshow_url);
+  const safeMovieUrl =
+    handoff.movie_bookmyshow_url &&
+    /ET\d{6,}/i.test(handoff.movie_bookmyshow_url)
+      ? getSafeBookMyShowUrl(handoff.movie_bookmyshow_url)
+      : null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -132,24 +152,25 @@ export function HandoffConfirmationModal({
               <span>{copied ? t.copiedFeedback : t.copyAgain}</span>
             </button>
 
-            {handoff.movie_bookmyshow_url &&
-              handoff.movie_bookmyshow_url !== handoff.bookmyshow_url && (
-                <a
-                  href={handoff.movie_bookmyshow_url}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:bg-white/15"
-                >
-                  <span>Movie Page</span>
-                  <ExternalLinkIcon className="h-3.5 w-3.5" />
-                </a>
-              )}
+            {safeMovieUrl && safeMovieUrl !== safePrimaryUrl && (
+              <a
+                href={safeMovieUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={() => console.log("BMS Redirect URL:", safeMovieUrl)}
+                className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:bg-white/15"
+              >
+                <span>Movie Page</span>
+                <ExternalLinkIcon className="h-3.5 w-3.5" />
+              </a>
+            )}
           </div>
 
           <a
-            href={handoff.bookmyshow_url}
+            href={safePrimaryUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={() => console.log("BMS Redirect URL:", safePrimaryUrl)}
             className="inline-flex min-h-[42px] items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-blue-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(244,63,94,0.35)] transition hover:brightness-110"
           >
             <span>{t.proceedToBms}</span>

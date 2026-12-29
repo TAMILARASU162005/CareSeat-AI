@@ -46,7 +46,10 @@ import {
   scoreGroupSeats,
   scoreSeats,
 } from "@/lib/api";
-import { clearClientCaches } from "@/lib/cache";
+import {
+  clearClientCaches,
+  purgeLegacyClientCaches,
+} from "@/lib/cache";
 import { UI_COPY } from "@/lib/i18n";
 import type {
   BookingStep,
@@ -90,7 +93,7 @@ function normalizeProjection(proj: string): ProjectionType {
 
 const BMS_EXPLORE_COIMBATORE =
   "https://in.bookmyshow.com/explore/movies-coimbatore";
-const BMS_ET_CODE_REGEX = /ET\d{6,12}/i;
+const BMS_ET_CODE_REGEX = /ET\d{6,}/i;
 
 function isVerifiedBookMyShowUrl(url?: string | null): url is string {
   if (!url || !url.trim()) return false;
@@ -105,27 +108,18 @@ function predictBookMyShowDeepLink(params: {
   movie: Movie | null;
   upcomingMovie?: UpcomingMovie | null;
   slot?: ShowtimeSlot | null;
-  showDate?: string;
 }): string {
-  const { movie, upcomingMovie, slot, showDate } = params;
+  const { movie, upcomingMovie, slot } = params;
+  // Strictly allow only already-verified DB URLs containing a real /ET\d{6,}/ event code.
+  // Never build guessed /buytickets/ or /movies/ URLs from slugs, titles, or TMDB IDs.
   if (isVerifiedBookMyShowUrl(slot?.bms_showtime_url)) {
     return slot.bms_showtime_url;
   }
-  const etMatch = movie?.bms_movie_code?.trim().match(BMS_ET_CODE_REGEX);
-  if (etMatch) {
-    const etCode = etMatch[0].toUpperCase();
-    const cleanSlug =
-      movie?.bms_slug || movie?.slug.replace(/-\d+$/, "") || "movie";
-    if (showDate && /^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
-      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/movie-coim-${etCode}-MT/${showDate.replaceAll(
-        "-",
-        ""
-      )}`;
-    }
-    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${etCode}`;
-  }
   if (isVerifiedBookMyShowUrl(movie?.bms_movie_url)) {
     return movie.bms_movie_url;
+  }
+  if (isVerifiedBookMyShowUrl(movie?.bms_event_url)) {
+    return movie.bms_event_url;
   }
   if (isVerifiedBookMyShowUrl(upcomingMovie?.bms_movie_url)) {
     return upcomingMovie.bms_movie_url;
@@ -224,6 +218,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     const controller = new AbortController();
 
     async function loadInitial() {
+      purgeLegacyClientCaches();
       const force = reloadTick > 0;
       const warmProfiles = !force ? peekCachedProfiles() : null;
       const warmMovies = !force ? peekCachedMovies() : null;
@@ -838,8 +833,8 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       movie: selectedMovie,
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
-      showDate: selectedDate,
     });
+    console.log("BMS Redirect URL:", bmsLink);
 
     const lines = [
       `🎬 *CareSeat.AI Comfort Seat Pick*`,
@@ -871,8 +866,8 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       movie: selectedMovie,
       upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
-      showDate: selectedDate,
     });
+    console.log("BMS Redirect URL:", targetFallbackUrl);
 
     const hasSeats = seatsToSend.length > 0;
     const syncBackup = hasSeats ? backupSeatLabels : [];
@@ -908,27 +903,39 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         backup_seat_labels: syncBackup,
       });
 
+      const finalUrl = isVerifiedBookMyShowUrl(res.bookmyshow_url)
+        ? res.bookmyshow_url
+        : BMS_EXPLORE_COIMBATORE;
+      const sanitizedRes: BookMyShowHandoffResponse = {
+        ...res,
+        bookmyshow_url: finalUrl,
+        movie_bookmyshow_url: isVerifiedBookMyShowUrl(res.movie_bookmyshow_url)
+          ? res.movie_bookmyshow_url
+          : null,
+      };
+      console.log("BMS Redirect URL:", finalUrl);
+
       if (typeof navigator !== "undefined" && navigator.clipboard) {
-        await navigator.clipboard.writeText(res.copy_text).catch(() => {});
+        await navigator.clipboard.writeText(sanitizedRes.copy_text).catch(() => {});
       }
 
       if (
         openedWin &&
         !openedWin.closed &&
-        res.bookmyshow_url !== targetFallbackUrl
+        finalUrl !== targetFallbackUrl
       ) {
         try {
-          openedWin.location.href = res.bookmyshow_url;
+          openedWin.location.href = finalUrl;
         } catch {
           // Cross-origin redirect skipped if restricted
         }
       }
 
       if (hasSeats) {
-        setHandoffModalData(res);
+        setHandoffModalData(sanitizedRes);
       } else {
         setHandoffToast(
-          "Movie & Theatre copied! BookMyShow opened in a new tab."
+          "Movie details copied! BookMyShow opened in a new tab."
         );
         setTimeout(() => setHandoffToast(null), 3500);
       }

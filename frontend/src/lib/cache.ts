@@ -1,4 +1,4 @@
-const STORAGE_PREFIX = "careseat:v3:";
+const STORAGE_PREFIX = "careseat:v4:";
 export const DEFAULT_CLIENT_CACHE_TTL_MS = 10 * 60 * 1000;
 export const STALE_WHILE_REVALIDATE_MS = 24 * 60 * 60 * 1000;
 
@@ -116,4 +116,24 @@ export function invalidateCacheByPrefix(prefix: string): void {
 
 export function clearClientCaches(): void {
   invalidateCacheByPrefix("");
+}
+
+export function purgeLegacyClientCaches(): void {
+  if (typeof window === "undefined") {
+    return;
+  }
+  try {
+    const legacyKeys: string[] = [];
+    for (let i = 0; i < window.localStorage.length; i += 1) {
+      const k = window.localStorage.key(i);
+      if (k && k.startsWith("careseat:") && !k.startsWith(STORAGE_PREFIX)) {
+        legacyKeys.push(k);
+      }
+    }
+    for (const k of legacyKeys) {
+      window.localStorage.removeItem(k);
+    }
+  } catch {
+    // Ignore storage access errors
+  }
 }

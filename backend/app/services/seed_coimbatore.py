@@ -194,21 +194,8 @@ def build_bookmyshow_movie_url(
         if is_verified_bms_movie_url(direct_url):
             return _apply_date(direct_url), "movie_coimbatore_event"  # type: ignore[arg-type]
 
-    # 3. Verified `bms_movie_code` (ET00...) -> construct real BookMyShow Coimbatore showtimes URL
-    et_code = extract_verified_bms_et_code(bms_movie_code)
-    clean_slug = clean_bms_movie_slug(movie_title, slug, bms_slug)
-    if et_code:
-        if yyyymmdd:
-            return (
-                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{et_code}-MT/{yyyymmdd}",
-                "movie_coimbatore_buytickets",
-            )
-        return (
-            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{et_code}",
-            "movie_coimbatore_event",
-        )
-
-    # 4. Safe fallback when no verified BookMyShow ET code/URL exists: never guess 404 /buytickets/ URLs
+    # 3. Never construct guessed /buytickets/ or /movies/ URLs from slugs, titles, or TMDB IDs.
+    #    Fall back cleanly to the guaranteed working BookMyShow Coimbatore explore listing.
     return BOOKMYSHOW_EXPLORE_URL, "movie_coimbatore_explore_fallback"
 
 
