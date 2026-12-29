@@ -22,8 +22,7 @@ from app.services.scoring_engine import (
     score_group_seats,
 )
 from app.services.seed_coimbatore import (
-    BOOKMYSHOW_EXPLORE_URL,
-    build_bookmyshow_venue_url,
+    build_bookmyshow_movie_url,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["scoring"])
@@ -181,6 +180,8 @@ class ScoreGroupResponse(BaseModel):
 class BookMyShowHandoffRequest(BaseModel):
     movie_id: str | None = None
     movie_title: str | None = None
+    showtime_id: str | None = None
+    bms_showtime_url: str | None = None
     venue_name: str | None = None
     screen_name: str | None = None
     show_date: str | None = None
@@ -194,6 +195,7 @@ class BookMyShowHandoffRequest(BaseModel):
 
 class BookMyShowHandoffResponse(BaseModel):
     bookmyshow_url: str
+    deep_link_type: str = "movie_coimbatore_buytickets"
     has_selected_seats: bool
     copy_text: str
     notice_ta: str
@@ -447,15 +449,20 @@ async def bookmyshow_handoff(
     payload: BookMyShowHandoffRequest,
     db: AsyncSession = Depends(get_db),
 ) -> BookMyShowHandoffResponse:
-    """Build an ergonomic seat checklist and resolve the best BookMyShow handoff URL."""
+    """Build an ergonomic seat checklist and resolve the exact BookMyShow movie/showtime URL."""
     movie_uuid = _parse_optional_uuid(payload.movie_id)
+    showtime_uuid = _parse_optional_uuid(payload.showtime_id, "showtime_id")
     resolved_title = (payload.movie_title or "").strip()
-    bookmyshow_url: str | None = None
+    movie_slug: str | None = None
+    movie_bms_slug: str | None = None
+    movie_bms_code: str | None = None
+    movie_bms_event_url: str | None = None
+    resolved_showtime_url = (payload.bms_showtime_url or "").strip() or None
 
     if movie_uuid is not None:
         movie_query = text(
             """
-            SELECT slug, bms_movie_code, title
+            SELECT slug, bms_slug, bms_movie_code, bms_event_url, title
             FROM movies
             WHERE id = :movie_id
             """
@@ -464,19 +471,35 @@ async def bookmyshow_handoff(
             await db.execute(movie_query, {"movie_id": movie_uuid})
         ).mappings().first()
         if movie_row is not None:
-            if not resolved_title and movie_row["title"]:
-                resolved_title = movie_row["title"]
-            slug = (movie_row["slug"] or "").strip()
-            bms_code = (movie_row["bms_movie_code"] or "").strip()
-            if slug and bms_code:
-                bookmyshow_url = f"https://in.bookmyshow.com/movies/{slug}/{bms_code}"
+            row_dict = dict(movie_row)
+            if not resolved_title and row_dict.get("title"):
+                resolved_title = str(row_dict["title"])
+            movie_slug = row_dict.get("slug")
+            movie_bms_slug = row_dict.get("bms_slug")
+            movie_bms_code = row_dict.get("bms_movie_code")
+            movie_bms_event_url = row_dict.get("bms_event_url")
+
+    if not resolved_showtime_url and showtime_uuid is not None:
+        st_row = (
+            await db.execute(
+                text("SELECT bms_showtime_url FROM showtimes WHERE id = :showtime_id"),
+                {"showtime_id": showtime_uuid},
+            )
+        ).mappings().first()
+        if st_row and st_row.get("bms_showtime_url"):
+            resolved_showtime_url = str(st_row["bms_showtime_url"])
 
     venue_clean = (payload.venue_name or "").strip()
-    if bookmyshow_url is None:
-        if venue_clean:
-            bookmyshow_url = build_bookmyshow_venue_url(venue_clean, payload.show_date)
-        else:
-            bookmyshow_url = BOOKMYSHOW_EXPLORE_URL
+    bookmyshow_url, deep_link_type = build_bookmyshow_movie_url(
+        movie_title=resolved_title or None,
+        slug=movie_slug,
+        bms_slug=movie_bms_slug,
+        bms_movie_code=movie_bms_code,
+        bms_event_url=movie_bms_event_url,
+        bms_showtime_url=resolved_showtime_url,
+        show_date=payload.show_date,
+        venue_name=venue_clean or None,
+    )
 
     selected_list = [s.strip() for s in payload.selected_seat_labels if s.strip()]
     backup_list = [s.strip() for s in payload.backup_seat_labels if s.strip()]
@@ -535,6 +558,7 @@ async def bookmyshow_handoff(
 
     return BookMyShowHandoffResponse(
         bookmyshow_url=bookmyshow_url,
+        deep_link_type=deep_link_type,
         has_selected_seats=has_selected_seats,
         copy_text="\n".join(lines),
         notice_ta=BOOKMYSHOW_HANDOFF_NOTICE_TA,

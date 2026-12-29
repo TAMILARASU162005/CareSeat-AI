@@ -10,16 +10,22 @@ import {
   SearchIcon,
 } from "@/components/Icons";
 import { UI_COPY } from "@/lib/i18n";
-import type { CinemaShowtimes, Movie, UiLanguage } from "@/types/careseat";
+import type { Cinema, CinemaShowtimes, Movie, UiLanguage } from "@/types/careseat";
+
+type CinemaCardItem = CinemaShowtimes | Cinema;
+
+function isCinemaShowtimes(item: CinemaCardItem): item is CinemaShowtimes {
+  return "venue_id" in item;
+}
 
 interface CinemaStepProps {
   uiLang: UiLanguage;
-  movie: Movie;
-  cinemas: CinemaShowtimes[];
+  movie: Movie | null;
+  cinemas: CinemaCardItem[];
   loading: boolean;
   error: string | null;
   selectedVenueId: string | null;
-  onSelectCinema: (cinema: CinemaShowtimes) => void;
+  onSelectCinema: (venueId: string) => void;
   onBack: () => void;
 }
 
@@ -37,17 +43,47 @@ export function CinemaStep({
   const [searchText, setSearchText] = useState("");
   const [selectedArea, setSelectedArea] = useState("ALL");
 
+  const normalizedCinemas = useMemo(() => {
+    return cinemas.map((c) => {
+      const venueId = isCinemaShowtimes(c) ? c.venue_id : c.id;
+      const totalScreens = isCinemaShowtimes(c)
+        ? c.total_screens || c.screens.length
+        : c.screen_count || c.screens.length;
+      const mappedNums = isCinemaShowtimes(c) ? c.mapped_screen_numbers : [];
+      const showCount = isCinemaShowtimes(c) ? c.showtimes.length : 0;
+      const formats = isCinemaShowtimes(c)
+        ? Array.from(new Set(c.showtimes.map((s) => s.format)))
+        : c.formats_supported;
+
+      return {
+        raw: c,
+        venueId,
+        name: c.name,
+        area: c.area,
+        address: c.address,
+        bmsVenueCode: c.bms_venue_code,
+        bmsVenueUrl: c.bms_venue_url,
+        accessibility: c.accessibility,
+        screens: c.screens,
+        totalScreens,
+        mappedNums,
+        showCount,
+        formats,
+      };
+    });
+  }, [cinemas]);
+
   const areas = useMemo(() => {
     const unique = new Set<string>();
-    for (const c of cinemas) {
+    for (const c of normalizedCinemas) {
       if (c.area) unique.add(c.area);
     }
     return Array.from(unique);
-  }, [cinemas]);
+  }, [normalizedCinemas]);
 
   const filteredCinemas = useMemo(() => {
     const q = searchText.trim().toLowerCase();
-    return cinemas.filter((c) => {
+    return normalizedCinemas.filter((c) => {
       const areaMatch =
         selectedArea === "ALL" ||
         c.area.toLowerCase() === selectedArea.toLowerCase();
@@ -59,7 +95,7 @@ export function CinemaStep({
         c.screens.some((s) => s.name.toLowerCase().includes(q));
       return areaMatch && queryMatch;
     });
-  }, [cinemas, searchText, selectedArea]);
+  }, [normalizedCinemas, searchText, selectedArea]);
 
   return (
     <section className="rounded-2xl border border-white/10 bg-white/[0.03] p-5 backdrop-blur-xl sm:p-6">
@@ -68,7 +104,7 @@ export function CinemaStep({
           <button
             type="button"
             onClick={onBack}
-            className="mt-0.5 inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
+            className="mt-0.5 inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.05] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
           >
             <ArrowLeftIcon className="h-3.5 w-3.5" />
             <span>{t.back}</span>
@@ -78,9 +114,11 @@ export function CinemaStep({
               <h2 className="text-lg font-bold text-white sm:text-xl">
                 {t.step2Title}
               </h2>
-              <span className="rounded-full border border-blue-400/40 bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-medium text-blue-200">
-                {movie.title}
-              </span>
+              {movie && (
+                <span className="rounded-full border border-blue-400/40 bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-medium text-blue-200">
+                  {movie.title}
+                </span>
+              )}
             </div>
             <p className="text-xs text-zinc-400 sm:text-sm">{t.step2Desc}</p>
           </div>
@@ -100,7 +138,7 @@ export function CinemaStep({
             value={searchText}
             onChange={(e) => setSearchText(e.target.value)}
             placeholder={t.searchCinemasPlaceholder}
-            className="w-full rounded-xl border border-white/15 bg-black/45 py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:border-blue-400 focus:outline-none"
+            className="min-h-[44px] w-full rounded-xl border border-white/15 bg-black/45 py-2.5 pl-10 pr-4 text-sm text-white placeholder:text-zinc-500 focus:border-blue-400 focus:outline-none"
           />
         </div>
 
@@ -114,7 +152,7 @@ export function CinemaStep({
                 : "border-white/10 bg-white/[0.03] text-zinc-300 hover:border-white/25"
             }`}
           >
-            {t.allAreas} ({cinemas.length})
+            {t.allAreas} ({normalizedCinemas.length})
           </button>
           {areas.map((area) => (
             <button
@@ -134,13 +172,23 @@ export function CinemaStep({
       </div>
 
       {/* Cinemas Grid */}
-      {loading ? (
+      {loading && normalizedCinemas.length === 0 ? (
         <div className="mt-5 grid gap-3 md:grid-cols-2">
           {Array.from({ length: 6 }).map((_, idx) => (
             <div
               key={idx}
-              className="h-40 animate-pulse rounded-xl border border-white/10 bg-white/[0.04]"
-            />
+              className="animate-pulse rounded-xl border border-white/10 bg-white/[0.04] p-4"
+            >
+              <div className="flex justify-between gap-3">
+                <div className="h-5 w-1/2 rounded bg-white/10" />
+                <div className="h-5 w-20 rounded-full bg-white/10" />
+              </div>
+              <div className="mt-2 h-3.5 w-3/4 rounded bg-white/10" />
+              <div className="mt-4 flex gap-2">
+                <div className="h-5 w-16 rounded bg-white/10" />
+                <div className="h-5 w-16 rounded bg-white/10" />
+              </div>
+            </div>
           ))}
         </div>
       ) : error ? (
@@ -154,11 +202,7 @@ export function CinemaStep({
       ) : (
         <div className="mt-5 grid gap-3 md:grid-cols-2">
           {filteredCinemas.map((cinema) => {
-            const active = cinema.venue_id === selectedVenueId;
-            const formats = Array.from(
-              new Set(cinema.showtimes.map((s) => s.format))
-            );
-            const screenCount = cinema.screens.length;
+            const active = cinema.venueId === selectedVenueId;
             const signatureScreens = cinema.screens
               .filter(
                 (s) =>
@@ -169,7 +213,7 @@ export function CinemaStep({
 
             return (
               <div
-                key={cinema.venue_id}
+                key={cinema.venueId}
                 className={`flex flex-col justify-between rounded-xl border transition ${
                   active
                     ? "border-blue-400/80 bg-blue-500/15 shadow-[0_0_24px_rgba(59,130,246,0.22)]"
@@ -178,7 +222,7 @@ export function CinemaStep({
               >
                 <button
                   type="button"
-                  onClick={() => onSelectCinema(cinema)}
+                  onClick={() => onSelectCinema(cinema.venueId)}
                   className="group flex flex-1 flex-col justify-between p-4 text-left"
                 >
                   <div className="flex items-start justify-between gap-3">
@@ -194,24 +238,40 @@ export function CinemaStep({
                     <div className="flex flex-col items-end gap-1">
                       <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-blue-400/40 bg-blue-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-blue-200 group-hover:bg-blue-500/25">
                         <span>
-                          {screenCount} {screenCount === 1 ? "Screen" : "Screens"}
+                          {cinema.totalScreens}{" "}
+                          {cinema.totalScreens === 1 ? "Screen" : "Screens"}
+                          {cinema.totalScreens > 1
+                            ? ` (1–${cinema.totalScreens})`
+                            : ""}
                         </span>
                         <ChevronRightIcon className="h-3.5 w-3.5" />
                       </span>
-                      <span className="text-[10px] text-zinc-400">
-                        {cinema.showtimes.length} shows
-                      </span>
+                      {cinema.showCount > 0 && (
+                        <span className="text-[10px] text-zinc-400">
+                          {cinema.showCount} shows
+                        </span>
+                      )}
                     </div>
                   </div>
 
+                  {movie && cinema.mappedNums.length > 0 && (
+                    <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                      <span className="rounded-md border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200">
+                        Playing on Screen{" "}
+                        {cinema.mappedNums.map((n) => `#${n}`).join(", ")}
+                      </span>
+                    </div>
+                  )}
+
                   {signatureScreens.length > 0 && (
-                    <div className="mt-2.5 flex flex-wrap gap-1.5">
+                    <div className="mt-2 flex flex-wrap gap-1.5">
                       {signatureScreens.map((scr) => (
                         <span
                           key={scr.id}
                           className="rounded-md border border-purple-400/35 bg-purple-500/10 px-2 py-0.5 text-[10px] font-medium text-purple-200"
                         >
-                          {scr.name} ({scr.capacity_verified ? "" : "~"}
+                          S{scr.screen_number}: {scr.name} (
+                          {scr.capacity_verified ? "" : "~"}
                           {scr.capacity})
                         </span>
                       ))}
@@ -222,7 +282,7 @@ export function CinemaStep({
                     <span className="rounded-md border border-blue-400/30 bg-blue-500/10 px-2 py-0.5 text-[10px] font-semibold text-blue-200">
                       {cinema.area}
                     </span>
-                    {formats.map((fmt) => (
+                    {cinema.formats.map((fmt) => (
                       <span
                         key={fmt}
                         className="rounded-md border border-white/10 bg-white/[0.06] px-2 py-0.5 font-mono text-[10px] font-medium text-zinc-200"
@@ -240,27 +300,17 @@ export function CinemaStep({
                         Sample: Lift
                       </span>
                     )}
-                    {cinema.accessibility.cc_hardware_type !== "none" && (
-                      <span className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-200">
-                        Sample: CC
-                      </span>
-                    )}
-                    {cinema.accessibility.has_ad_headphones && (
-                      <span className="rounded-md border border-sky-400/30 bg-sky-500/10 px-2 py-0.5 text-[10px] text-sky-200">
-                        Sample: AD
-                      </span>
-                    )}
                   </div>
                 </button>
 
                 <div className="flex items-center justify-between border-t border-white/10 px-4 py-2 text-[11px]">
                   <span className="text-zinc-500">
-                    {cinema.bms_venue_code
-                      ? `Verified BMS (${cinema.bms_venue_code})`
+                    {cinema.bmsVenueCode
+                      ? `Verified BMS (${cinema.bmsVenueCode})`
                       : "Coimbatore Cinemas"}
                   </span>
                   <a
-                    href={cinema.bms_venue_url}
+                    href={cinema.bmsVenueUrl}
                     target="_blank"
                     rel="noopener noreferrer"
                     className="inline-flex items-center gap-1 font-medium text-rose-300 transition hover:text-rose-200 hover:underline"

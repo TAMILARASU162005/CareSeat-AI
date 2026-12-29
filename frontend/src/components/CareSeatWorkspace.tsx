@@ -29,6 +29,7 @@ import { ShowtimeStep } from "@/components/ShowtimeStep";
 import {
   ApiError,
   createBookMyShowHandoff,
+  fetchCinemas,
   fetchHealth,
   fetchMovieShowtimes,
   fetchMovies,
@@ -36,10 +37,13 @@ import {
   scoreGroupSeats,
   scoreSeats,
 } from "@/lib/api";
+import { clearClientCaches } from "@/lib/cache";
 import { UI_COPY } from "@/lib/i18n";
 import type {
   BookingStep,
   BookMyShowHandoffResponse,
+  Cinema,
+  CinemaMovieSummary,
   CinemaScreen,
   CinemaShowtimes,
   ComfortProfile,
@@ -76,11 +80,53 @@ function normalizeProjection(proj: string): ProjectionType {
   return "standard_2d";
 }
 
+function predictBookMyShowDeepLink(params: {
+  movie: Movie | null;
+  fallbackMovie?: CinemaMovieSummary | null;
+  slot?: ShowtimeSlot | null;
+  showDate?: string;
+  cinema?: Cinema | CinemaShowtimes | null;
+}): string {
+  const { movie, fallbackMovie, slot, showDate, cinema } = params;
+  if (slot?.bms_showtime_url && !slot.bms_showtime_url.includes("/cinemas/")) {
+    return slot.bms_showtime_url;
+  }
+  if (fallbackMovie?.bms_movie_url) {
+    return fallbackMovie.bms_movie_url;
+  }
+  if (movie?.bms_movie_code) {
+    const cleanSlug =
+      movie.bms_slug ||
+      movie.slug.replace(/-\d+$/, "") ||
+      "movie";
+    if (showDate && /^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
+      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/movie-coim-${movie.bms_movie_code}-MT/${showDate.replaceAll(
+        "-",
+        ""
+      )}`;
+    }
+    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${movie.bms_movie_code}`;
+  }
+  if (movie?.bms_movie_url) {
+    return movie.bms_movie_url;
+  }
+  const title = movie?.title ?? fallbackMovie?.title;
+  if (title) {
+    return `https://in.bookmyshow.com/explore/movies-coimbatore?q=${encodeURIComponent(
+      title
+    ).replace(/%20/g, "+")}`;
+  }
+  if (cinema?.bms_venue_url) {
+    return cinema.bms_venue_url;
+  }
+  return "https://in.bookmyshow.com/movies/coimbatore";
+}
+
 export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   const [uiLang, setUiLang] = useState<UiLanguage>("en");
   const [step, setStep] = useState<BookingStep>(1);
 
-  // Health, Movies, Profiles
+  // Health, Movies, Profiles, Direct Cinemas
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [healthError, setHealthError] = useState(false);
@@ -88,6 +134,10 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   const [movies, setMovies] = useState<Movie[]>([]);
   const [moviesLoading, setMoviesLoading] = useState(true);
   const [moviesError, setMoviesError] = useState<string | null>(null);
+
+  const [allCinemas, setAllCinemas] = useState<Cinema[]>([]);
+  const [allCinemasLoading, setAllCinemasLoading] = useState(false);
+  const [allCinemasError, setAllCinemasError] = useState<string | null>(null);
 
   const [profiles, setProfiles] = useState<ComfortProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
@@ -154,7 +204,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   const [reloadTick, setReloadTick] = useState(0);
   const t = UI_COPY[uiLang];
 
-  // Initial load: health, profiles, movies
+  // Initial load: health, profiles, movies, plus background prefetch of Coimbatore theatres
   useEffect(() => {
     const controller = new AbortController();
 
@@ -165,12 +215,17 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       setMoviesError(null);
       setProfilesLoading(true);
       setProfilesError(null);
+      setAllCinemasLoading(true);
+      setAllCinemasError(null);
 
-      const [healthRes, profilesRes, moviesRes] = await Promise.allSettled([
-        fetchHealth(controller.signal),
-        fetchProfiles(controller.signal),
-        fetchMovies(undefined, controller.signal),
-      ]);
+      const force = reloadTick > 0;
+      const [healthRes, profilesRes, moviesRes, cinemasRes] =
+        await Promise.allSettled([
+          fetchHealth(controller.signal),
+          fetchProfiles(controller.signal, force),
+          fetchMovies(undefined, controller.signal, force),
+          fetchCinemas("Coimbatore", controller.signal, force),
+        ]);
 
       if (controller.signal.aborted) return;
 
@@ -222,13 +277,25 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         );
       }
       setMoviesLoading(false);
+
+      if (cinemasRes.status === "fulfilled") {
+        setAllCinemas(cinemasRes.value);
+        setAllCinemasError(null);
+      } else {
+        setAllCinemasError(
+          cinemasRes.reason instanceof ApiError
+            ? cinemasRes.reason.message
+            : "Failed to load Coimbatore theatres."
+        );
+      }
+      setAllCinemasLoading(false);
     }
 
     void loadInitial();
     return () => controller.abort();
   }, [reloadTick]);
 
-  // Fetch Coimbatore showtimes whenever movie, date, or layout calibration changes
+  // Fetch Coimbatore showtimes whenever a movie is selected
   useEffect(() => {
     if (!selectedMovie) return;
     const controller = new AbortController();
@@ -240,7 +307,8 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         const res = await fetchMovieShowtimes(
           selectedMovie!.id,
           selectedDate || undefined,
-          controller.signal
+          controller.signal,
+          layoutRefreshTick > 0
         );
         setShowtimesData(res);
         if (!selectedDate) {
@@ -266,22 +334,25 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     return () => controller.abort();
   }, [selectedMovie, selectedDate, layoutRefreshTick]);
 
-  const selectedCinema: CinemaShowtimes | null = useMemo(() => {
-    if (!showtimesData || !selectedVenueId) return null;
-    return (
-      showtimesData.cinemas.find((c) => c.venue_id === selectedVenueId) ?? null
-    );
-  }, [showtimesData, selectedVenueId]);
+  const selectedCinemaInfo: CinemaShowtimes | Cinema | null = useMemo(() => {
+    if (!selectedVenueId) return null;
+    if (showtimesData) {
+      const found = showtimesData.cinemas.find(
+        (c) => c.venue_id === selectedVenueId
+      );
+      if (found) return found;
+    }
+    return allCinemas.find((c) => c.id === selectedVenueId) ?? null;
+  }, [showtimesData, allCinemas, selectedVenueId]);
 
   const activeAuditoriumId = useMemo(() => {
-    return (
-      selectedSlot?.auditorium_id ??
-      selectedScreenId ??
-      selectedCinema?.screens[0]?.id ??
-      selectedCinema?.auditorium_id ??
-      null
-    );
-  }, [selectedSlot, selectedScreenId, selectedCinema]);
+    if (selectedSlot?.auditorium_id) return selectedSlot.auditorium_id;
+    if (selectedScreenId) return selectedScreenId;
+    if (selectedCinemaInfo) {
+      return selectedCinemaInfo.screens[0]?.id ?? null;
+    }
+    return null;
+  }, [selectedSlot, selectedScreenId, selectedCinemaInfo]);
 
   // Score screen seats cleanly when user reaches Step 4
   useEffect(() => {
@@ -343,7 +414,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           setScoringLoading(false);
         }
       }
-    }, 80);
+    }, 60);
 
     return () => {
       clearTimeout(timer);
@@ -409,7 +480,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           setGroupLoading(false);
         }
       }
-    }, 90);
+    }, 70);
 
     return () => {
       clearTimeout(timer);
@@ -452,33 +523,69 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     scrollToTop();
   };
 
-  const handleSelectCinema = (cinema: CinemaShowtimes) => {
-    if (selectedVenueId !== cinema.venue_id) {
+  const handleSelectCinemaById = (venueId: string) => {
+    const foundShowtimeCinema = showtimesData?.cinemas.find(
+      (c) => c.venue_id === venueId
+    );
+    const foundBaseCinema = allCinemas.find((c) => c.id === venueId);
+    const target = foundShowtimeCinema ?? foundBaseCinema;
+    if (!target) return;
+
+    if (selectedVenueId !== venueId) {
       setSelectedSlot(null);
-      setSelectedScreenId(cinema.screens[0]?.id ?? null);
+      setSelectedScreenId(target.screens[0]?.id ?? null);
       setSelectedSeatLabels([]);
       setCompareSeatLabels([]);
     }
-    setSelectedVenueId(cinema.venue_id);
-    setProjectionType(normalizeProjection(cinema.projection_type));
+    setSelectedVenueId(venueId);
+    setProjectionType(normalizeProjection(target.projection_type));
     setHasRampOrElevator(
       Boolean(
-        cinema.accessibility.has_wheelchair_ramp ||
-          cinema.accessibility.has_elevator
+        target.accessibility.has_wheelchair_ramp ||
+          target.accessibility.has_elevator
       )
     );
     setStep(3);
     scrollToTop();
   };
 
-  const handleSelectScreen = (screen: CinemaScreen) => {
+  const handleSelectScreen = useCallback((screen: CinemaScreen) => {
     setSelectedScreenId(screen.id);
     setSelectedSlot(null);
     setProjectionType(normalizeProjection(screen.projection_type));
     setFormat(normalizeFormat(screen.default_format));
-  };
+  }, []);
 
-  const handleSelectShowtime = (slot: ShowtimeSlot) => {
+  const handleChangeDate = useCallback((nextDate: string) => {
+    setSelectedDate(nextDate);
+    setSelectedSlot(null);
+  }, []);
+
+  const handleSelectShowtime = (
+    slot: ShowtimeSlot,
+    resolvedMovie?: CinemaMovieSummary
+  ) => {
+    if (resolvedMovie && (!selectedMovie || selectedMovie.id !== resolvedMovie.movie_id)) {
+      const matched = movies.find((m) => m.id === resolvedMovie.movie_id);
+      if (matched) {
+        setSelectedMovie(matched);
+      } else {
+        setSelectedMovie({
+          id: resolvedMovie.movie_id,
+          tmdb_id: 0,
+          title: resolvedMovie.title,
+          slug: resolvedMovie.slug,
+          language: resolvedMovie.language,
+          duration_min: resolvedMovie.duration_min || 135,
+          long_runtime_warning: (resolvedMovie.duration_min || 135) > 150,
+          release_date: null,
+          poster_url: resolvedMovie.poster_url,
+          bms_movie_code: resolvedMovie.bms_movie_code,
+          bms_movie_url: resolvedMovie.bms_movie_url,
+        });
+      }
+    }
+
     setSelectedSlot(slot);
     setSelectedScreenId(slot.auditorium_id);
     setFormat(normalizeFormat(slot.format));
@@ -604,24 +711,13 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   }, [seatMode, groupData]);
 
   const maxReachableStep: BookingStep = useMemo(() => {
-    if (!selectedMovie) return 1;
-    if (!selectedCinema) return 2;
-    if (!selectedSlot) return 3;
-    return 4;
-  }, [selectedMovie, selectedCinema, selectedSlot]);
-
-  const synchronousFallbackUrl = useMemo(() => {
-    if (selectedMovie?.bms_movie_code && selectedMovie.slug) {
-      return `https://in.bookmyshow.com/movies/${selectedMovie.slug}/${selectedMovie.bms_movie_code}`;
-    }
-    if (selectedCinema?.bms_venue_url) {
-      return selectedCinema.bms_venue_url;
-    }
-    return "https://in.bookmyshow.com/explore/movies-coimbatore";
-  }, [selectedMovie, selectedCinema]);
+    if (selectedSlot && selectedMovie && selectedCinemaInfo) return 4;
+    if (selectedCinemaInfo) return 3;
+    return 2; // Theatres step is always directly browsable cleanly!
+  }, [selectedMovie, selectedCinemaInfo, selectedSlot]);
 
   const handleSharePick = async () => {
-    if (!selectedMovie || !selectedCinema || !selectedSlot) return;
+    if (!selectedMovie || !selectedCinemaInfo || !selectedSlot) return;
     const screenLabel = scoreData?.screen_name ?? selectedSlot.screen_name;
     const chosen =
       selectedSeatLabels.length > 0
@@ -640,18 +736,25 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       }
     }
 
+    const bmsLink = predictBookMyShowDeepLink({
+      movie: selectedMovie,
+      slot: selectedSlot,
+      showDate: selectedDate,
+      cinema: selectedCinemaInfo,
+    });
+
     const message = [
       `🎬 *CareSeat.AI Comfort Seat Pick*`,
       `Movie: ${selectedMovie.title}`,
-      `Theatre: ${selectedCinema.name} (${selectedCinema.area})`,
-      `Screen: ${screenLabel}${
+      `Theatre: ${selectedCinemaInfo.name} (${selectedCinemaInfo.area})`,
+      `Screen ${selectedSlot.screen_number}: ${screenLabel}${
         scoreData
           ? ` (${scoreData.screen_width_ft}×${scoreData.screen_height_ft} ft · ${scoreData.audio_system})`
           : ""
       }`,
       `Show: ${selectedDateLabel} • ${selectedSlot.show_time_label} (${format})`,
       `Seats: ${chosen.join(", ") || "TBD"}${avgScoreText}`,
-      `BookMyShow: ${synchronousFallbackUrl}`,
+      `BookMyShow: ${bmsLink}`,
     ].join("\n");
 
     if (typeof navigator !== "undefined" && navigator.clipboard) {
@@ -661,24 +764,42 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     }
   };
 
-  const triggerBookMyShowHandoff = async (seatsToSend: string[]) => {
-    if (!selectedMovie || !selectedCinema) return;
+  const triggerBookMyShowHandoff = async (
+    seatsToSend: string[],
+    overrideMovieSummary?: CinemaMovieSummary | null
+  ) => {
+    if (!selectedCinemaInfo && !selectedMovie && !overrideMovieSummary) return;
     setHandoffSubmitting(true);
+
+    const effectiveMovieId =
+      overrideMovieSummary?.movie_id ?? selectedMovie?.id ?? null;
+    const effectiveMovieTitle =
+      overrideMovieSummary?.title ?? selectedMovie?.title ?? null;
+
+    const targetFallbackUrl = predictBookMyShowDeepLink({
+      movie: selectedMovie,
+      fallbackMovie: overrideMovieSummary,
+      slot: selectedSlot,
+      showDate: selectedDate,
+      cinema: selectedCinemaInfo,
+    });
 
     const hasSeats = seatsToSend.length > 0;
     const syncBackup = hasSeats ? backupSeatLabels : [];
 
     const openedWin = window.open(
-      synchronousFallbackUrl,
+      targetFallbackUrl,
       "_blank",
       "noopener,noreferrer"
     );
 
     try {
       const res = await createBookMyShowHandoff({
-        movie_id: selectedMovie.id,
-        movie_title: selectedMovie.title,
-        venue_name: selectedCinema.name,
+        movie_id: effectiveMovieId,
+        movie_title: effectiveMovieTitle,
+        showtime_id: selectedSlot?.id ?? null,
+        bms_showtime_url: selectedSlot?.bms_showtime_url ?? null,
+        venue_name: selectedCinemaInfo?.name ?? null,
         screen_name:
           scoreData?.screen_name ?? selectedSlot?.screen_name ?? null,
         show_date: selectedDate || null,
@@ -700,7 +821,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       if (
         openedWin &&
         !openedWin.closed &&
-        res.bookmyshow_url !== synchronousFallbackUrl
+        res.bookmyshow_url !== targetFallbackUrl
       ) {
         try {
           openedWin.location.href = res.bookmyshow_url;
@@ -712,7 +833,9 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       if (hasSeats) {
         setHandoffModalData(res);
       } else {
-        setHandoffToast("Movie & Theatre copied! BookMyShow opened in new tab.");
+        setHandoffToast(
+          "Movie & Theatre copied! BookMyShow opened in a new tab."
+        );
         setTimeout(() => setHandoffToast(null), 3500);
       }
     } catch (err) {
@@ -754,7 +877,10 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         health={health}
         healthLoading={healthLoading}
         healthError={healthError}
-        onRetryAll={() => setReloadTick((n) => n + 1)}
+        onRetryAll={() => {
+          clearClientCaches();
+          setReloadTick((n) => n + 1);
+        }}
         hasLogo={hasLogo}
         currentStep={step}
         maxReachableStep={maxReachableStep}
@@ -768,14 +894,14 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       {handoffToast && (
         <div
           role="status"
-          className="fixed bottom-20 right-6 z-50 flex items-center gap-2 rounded-xl border border-emerald-400/50 bg-[#0c1614]/95 px-4 py-3 text-xs font-semibold text-emerald-200 shadow-[0_0_28px_rgba(16,185,129,0.35)] backdrop-blur-xl"
+          className="fixed bottom-24 right-4 z-50 flex items-center gap-2 rounded-xl border border-emerald-400/50 bg-[#0c1614]/95 px-4 py-3 text-xs font-semibold text-emerald-200 shadow-[0_0_28px_rgba(16,185,129,0.35)] backdrop-blur-xl sm:bottom-20 sm:right-6"
         >
           <CheckIcon className="h-4 w-4 text-emerald-400" />
           <span>{handoffToast}</span>
         </div>
       )}
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 pb-28 sm:px-6 lg:px-8">
+      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-5 px-4 py-5 pb-32 sm:px-6 sm:pb-28 lg:px-8">
         {healthError && (
           <div className="flex flex-col gap-3 rounded-2xl border border-rose-500/40 bg-rose-500/10 p-4 text-rose-100 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between">
             <div className="flex items-start gap-3">
@@ -791,8 +917,11 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
             </div>
             <button
               type="button"
-              onClick={() => setReloadTick((n) => n + 1)}
-              className="inline-flex shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500/30"
+              onClick={() => {
+                clearClientCaches();
+                setReloadTick((n) => n + 1);
+              }}
+              className="inline-flex min-h-[40px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-rose-400/40 bg-rose-500/20 px-4 py-2 text-xs font-semibold text-white transition hover:bg-rose-500/30"
             >
               <RefreshIcon className="h-3.5 w-3.5" />
               <span>{t.retry}</span>
@@ -800,57 +929,86 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           </div>
         )}
 
-        {/* 4-Step Breadcrumb Stepper */}
+        {/* 4-Step Breadcrumb Stepper + Quick Theatre Mode Pill */}
         <nav
           aria-label="Comfort seat selection flow"
-          className="flex flex-wrap items-center gap-2 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 backdrop-blur-xl"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-white/10 bg-white/[0.03] px-4 py-3 backdrop-blur-xl"
         >
-          {t.steps.map((label, index) => {
-            const stepNum = (index + 1) as BookingStep;
-            const active = step === stepNum;
-            const unlocked = stepNum <= maxReachableStep || stepNum < step;
-            const completed = stepNum < step;
+          <div className="flex flex-wrap items-center gap-2">
+            {t.steps.map((label, index) => {
+              const stepNum = (index + 1) as BookingStep;
+              const active = step === stepNum;
+              const unlocked = stepNum <= maxReachableStep || stepNum < step;
+              const completed = stepNum < step;
 
-            return (
-              <React.Fragment key={label}>
-                <button
-                  type="button"
-                  disabled={!unlocked}
-                  onClick={() => {
-                    if (unlocked) {
-                      setStep(stepNum);
-                      scrollToTop();
-                    }
-                  }}
-                  className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-semibold transition ${
-                    active
-                      ? "border-blue-400/80 bg-blue-500/20 text-blue-100 shadow-[0_0_16px_rgba(59,130,246,0.28)]"
-                      : completed
-                      ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
-                      : unlocked
-                      ? "border-white/15 bg-white/[0.05] text-zinc-200 hover:border-white/30"
-                      : "cursor-not-allowed border-white/5 bg-transparent text-zinc-600"
-                  }`}
-                >
-                  <span
-                    className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+              return (
+                <React.Fragment key={label}>
+                  <button
+                    type="button"
+                    disabled={!unlocked}
+                    onClick={() => {
+                      if (unlocked) {
+                        setStep(stepNum);
+                        scrollToTop();
+                      }
+                    }}
+                    className={`inline-flex items-center gap-2 rounded-full border px-3 py-1.5 text-xs font-semibold transition ${
                       active
-                        ? "bg-blue-400 text-zinc-950"
+                        ? "border-blue-400/80 bg-blue-500/20 text-blue-100 shadow-[0_0_16px_rgba(59,130,246,0.28)]"
                         : completed
-                        ? "bg-emerald-400 text-zinc-950"
-                        : "bg-white/10 text-zinc-400"
+                        ? "border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25"
+                        : unlocked
+                        ? "border-white/15 bg-white/[0.05] text-zinc-200 hover:border-white/30"
+                        : "cursor-not-allowed border-white/5 bg-transparent text-zinc-600"
                     }`}
                   >
-                    {stepNum}
-                  </span>
-                  <span>{label}</span>
-                </button>
-                {index < t.steps.length - 1 && (
-                  <ChevronRightIcon className="h-3.5 w-3.5 text-zinc-600" />
-                )}
-              </React.Fragment>
-            );
-          })}
+                    <span
+                      className={`flex h-4 w-4 items-center justify-center rounded-full text-[10px] font-bold ${
+                        active
+                          ? "bg-blue-400 text-zinc-950"
+                          : completed
+                          ? "bg-emerald-400 text-zinc-950"
+                          : "bg-white/10 text-zinc-400"
+                      }`}
+                    >
+                      {stepNum}
+                    </span>
+                    <span>{label}</span>
+                  </button>
+                  {index < t.steps.length - 1 && (
+                    <ChevronRightIcon className="h-3.5 w-3.5 text-zinc-600" />
+                  )}
+                </React.Fragment>
+              );
+            })}
+          </div>
+
+          {step <= 2 && (
+            <div className="inline-flex rounded-xl border border-white/10 bg-black/45 p-1 text-xs">
+              <button
+                type="button"
+                onClick={() => setStep(1)}
+                className={`rounded-lg px-3 py-1 font-semibold transition ${
+                  step === 1
+                    ? "bg-blue-500 text-white"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                {t.browseByMovieMode}
+              </button>
+              <button
+                type="button"
+                onClick={() => setStep(2)}
+                className={`rounded-lg px-3 py-1 font-semibold transition ${
+                  step === 2
+                    ? "bg-cyan-500 text-zinc-950"
+                    : "text-zinc-300 hover:text-white"
+                }`}
+              >
+                {t.browseByTheatreMode}
+              </button>
+            </div>
+          )}
         </nav>
 
         {/* STEP 1: Movie Poster Grid */}
@@ -867,55 +1025,67 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           />
         )}
 
-        {/* STEP 2: Coimbatore Theatres */}
-        {step === 2 && selectedMovie && (
+        {/* STEP 2: Coimbatore Theatres (works with OR without Step 1 movie) */}
+        {step === 2 && (
           <CinemaStep
             uiLang={uiLang}
             movie={selectedMovie}
-            cinemas={showtimesData?.cinemas ?? []}
-            loading={showtimesLoading}
-            error={showtimesError}
+            cinemas={selectedMovie ? showtimesData?.cinemas ?? [] : allCinemas}
+            loading={selectedMovie ? showtimesLoading : allCinemasLoading}
+            error={selectedMovie ? showtimesError : allCinemasError}
             selectedVenueId={selectedVenueId}
-            onSelectCinema={handleSelectCinema}
+            onSelectCinema={handleSelectCinemaById}
             onBack={() => setStep(1)}
           />
         )}
 
-        {/* STEP 3: Per-Theatre Screen, Date & Showtime Picker */}
-        {step === 3 && selectedMovie && selectedCinema && (
+        {/* STEP 3: Per-Theatre Screen 1..N Schedule (Filter by Movie / Browse by Screen) */}
+        {step === 3 && selectedCinemaInfo && (
           <ShowtimeStep
+            key={`${
+              "venue_id" in selectedCinemaInfo
+                ? selectedCinemaInfo.venue_id
+                : selectedCinemaInfo.id
+            }_${selectedMovie?.id ?? "browse"}`}
             uiLang={uiLang}
             movie={selectedMovie}
-            cinema={selectedCinema}
+            venueId={
+              "venue_id" in selectedCinemaInfo
+                ? selectedCinemaInfo.venue_id
+                : selectedCinemaInfo.id
+            }
+            venueNameFallback={selectedCinemaInfo.name}
+            venueAreaFallback={selectedCinemaInfo.area}
+            venueAddressFallback={selectedCinemaInfo.address}
+            venueAccessibilityFallback={selectedCinemaInfo.accessibility}
+            screensFallback={selectedCinemaInfo.screens}
             selectedDate={selectedDate}
             availableDates={showtimesData?.available_dates ?? []}
-            loading={showtimesLoading}
             selectedScreenId={selectedScreenId}
             selectedSlotKey={
               selectedSlot
                 ? `${selectedSlot.auditorium_id}_${selectedSlot.start_time}_${selectedSlot.format}`
                 : null
             }
-            onChangeDate={(nextDate) => {
-              setSelectedDate(nextDate);
-              setSelectedSlot(null);
-            }}
+            onChangeDate={handleChangeDate}
             onSelectScreen={handleSelectScreen}
             onSelectSlot={handleSelectShowtime}
-            onSkipToBookMyShow={() => void triggerBookMyShowHandoff([])}
+            onSkipToBookMyShow={(movieSummary) =>
+              void triggerBookMyShowHandoff([], movieSummary)
+            }
             onBack={() => setStep(2)}
           />
         )}
 
         {/* STEP 4: Per-Screen Ergonomic Seat Map, POV, Group Mode & Extras */}
-        {step === 4 && selectedMovie && selectedCinema && selectedSlot && (
+        {step === 4 && selectedMovie && selectedCinemaInfo && selectedSlot && (
           <>
             <div className="flex flex-col gap-3 rounded-2xl border border-blue-400/30 bg-gradient-to-r from-blue-500/15 via-black/40 to-rose-500/10 p-4 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   onClick={() => setStep(3)}
-                  className="inline-flex items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
+                  className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
                 >
                   <ArrowLeftIcon className="h-3.5 w-3.5" />
                   <span>{t.back}</span>
@@ -925,9 +1095,12 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                     {selectedMovie.title}
                   </span>{" "}
                   <span className="text-zinc-500">•</span>{" "}
-                  <span className="text-blue-200">{selectedCinema.name}</span>{" "}
+                  <span className="text-blue-200">
+                    {selectedCinemaInfo.name}
+                  </span>{" "}
                   <span className="text-zinc-500">•</span>{" "}
                   <span className="font-semibold text-cyan-200">
+                    Screen {selectedSlot.screen_number}:{" "}
                     {scoreData?.screen_name ?? selectedSlot.screen_name}
                   </span>{" "}
                   <span className="text-zinc-500">•</span>{" "}
@@ -948,7 +1121,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                 <button
                   type="button"
                   onClick={() => setSeatMode("solo")}
-                  className={`rounded-lg px-3 py-1.5 font-semibold transition ${
+                  className={`min-h-[36px] rounded-lg px-3 py-1.5 font-semibold transition ${
                     seatMode === "solo"
                       ? "bg-blue-500 text-white shadow-[0_0_12px_rgba(59,130,246,0.45)]"
                       : "text-zinc-400 hover:text-white"
@@ -959,7 +1132,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                 <button
                   type="button"
                   onClick={() => setSeatMode("group")}
-                  className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
+                  className={`inline-flex min-h-[36px] items-center gap-1.5 rounded-lg px-3 py-1.5 font-semibold transition ${
                     seatMode === "group"
                       ? "bg-cyan-500 text-zinc-950 shadow-[0_0_12px_rgba(34,211,238,0.45)]"
                       : "text-zinc-400 hover:text-white"
@@ -1135,19 +1308,19 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
               onLayoutSaved={() => setLayoutRefreshTick((n) => n + 1)}
             />
 
-            {/* Sticky Bottom Action Bar (Strictly Seat Handoff & WhatsApp Share — NO pricing) */}
-            <div className="fixed inset-x-0 bottom-0 z-30 border-t border-white/15 bg-[#080a10]/95 backdrop-blur-xl">
-              <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-3 sm:px-6 lg:px-8">
+            {/* Sticky Responsive Bottom Action Bar (Movie Deep-Link + WhatsApp Share) */}
+            <div className="fixed inset-x-0 bottom-0 z-30 border-t border-white/15 bg-[#080a10]/95 pb-[env(safe-area-inset-bottom)] backdrop-blur-xl">
+              <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-2.5 px-4 py-3 sm:px-6 lg:px-8">
                 {selectedSeatLabels.length > 0 ? (
                   <>
-                    <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex w-full flex-wrap items-center gap-2 sm:w-auto">
                       <button
                         type="button"
                         disabled={handoffSubmitting}
                         onClick={() =>
                           void triggerBookMyShowHandoff(selectedSeatLabels)
                         }
-                        className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-500 to-rose-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(59,130,246,0.45)] transition hover:brightness-110 disabled:opacity-60"
+                        className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-blue-500 to-rose-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(59,130,246,0.45)] transition hover:brightness-110 disabled:opacity-60 sm:flex-none"
                       >
                         <span>{t.proceedToBms}</span>
                       </button>
@@ -1155,35 +1328,37 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                       <button
                         type="button"
                         onClick={() => void handleSharePick()}
-                        className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
+                        className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-semibold text-emerald-200 transition hover:bg-emerald-500/25"
                       >
                         <ShareIcon className="h-3.5 w-3.5" />
                         <span>{t.sharePick}</span>
                       </button>
 
-                      <span className="ml-1 text-xs font-semibold uppercase tracking-wider text-zinc-400">
-                        {t.selectedSummary}:
-                      </span>
-                      {selectedSeatLabels.map((label) => (
-                        <span
-                          key={label}
-                          className="rounded-md border border-blue-400/50 bg-blue-500/20 px-2.5 py-0.5 font-mono text-xs font-bold text-blue-100"
-                        >
-                          {label}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="ml-1 hidden text-xs font-semibold uppercase tracking-wider text-zinc-400 sm:inline">
+                          {t.selectedSummary}:
                         </span>
-                      ))}
+                        {selectedSeatLabels.map((label) => (
+                          <span
+                            key={label}
+                            className="rounded-md border border-blue-400/50 bg-blue-500/20 px-2.5 py-0.5 font-mono text-xs font-bold text-blue-100"
+                          >
+                            {label}
+                          </span>
+                        ))}
+                      </div>
                     </div>
 
-                    <p className="text-xs text-zinc-400">
-                      BookMyShow handles seat locking &amp; ticketing
+                    <p className="hidden text-xs text-zinc-400 md:block">
+                      Direct BookMyShow movie showtimes handoff · Zero in-app pricing
                     </p>
                   </>
                 ) : (
                   <>
-                    <div className="flex items-center gap-2 text-xs text-zinc-400">
+                    <div className="hidden items-center gap-2 text-xs text-zinc-400 sm:flex">
                       <span>
                         Pick seats above to copy an ergonomic checklist, or open
-                        BookMyShow now:
+                        this movie on BookMyShow:
                       </span>
                     </div>
 
@@ -1191,13 +1366,12 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                       type="button"
                       disabled={handoffSubmitting}
                       onClick={() => void triggerBookMyShowHandoff([])}
-                      className="inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-blue-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(244,63,94,0.35)] transition hover:brightness-110 disabled:opacity-60"
+                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-rose-500 to-blue-500 px-5 py-2.5 text-sm font-bold text-white shadow-[0_0_24px_rgba(244,63,94,0.35)] transition hover:brightness-110 disabled:opacity-60 sm:w-auto"
                     >
-                      <span>
-                        Open {selectedMovie.title} • {selectedCinema.name} on
-                        BookMyShow ↗
+                      <span className="truncate">
+                        Book {selectedMovie.title} on BookMyShow ↗
                       </span>
-                      <ExternalLinkIcon className="h-4 w-4" />
+                      <ExternalLinkIcon className="h-4 w-4 shrink-0" />
                     </button>
                   </>
                 )}

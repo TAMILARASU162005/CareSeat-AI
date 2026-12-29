@@ -20,7 +20,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.v1.cinemas import router as cinemas_router
 from app.api.v1.scoring import router as scoring_router
 from app.db import AsyncSessionLocal, engine, get_db
-from app.services.seed_coimbatore import seed_coimbatore_data
+from app.services.cache import (
+    invalidate_cinema_caches,
+    invalidate_movie_caches,
+    movies_cache,
+    profiles_cache,
+)
+from app.services.seed_coimbatore import (
+    build_bookmyshow_movie_url,
+    clean_bms_movie_slug,
+    seed_coimbatore_data,
+)
 from app.services.sync_movies import (
     DatabaseSyncError,
     TMDBSyncError,
@@ -142,6 +152,7 @@ async def _run_auto_sync_cycle(is_startup: bool) -> None:
             logger.info("Running scheduled 24h background movie sync")
 
         summary = await sync_now_playing_movies(session)
+        invalidate_movie_caches()
         logger.info("Auto movie sync complete: %s", summary)
 
 
@@ -176,6 +187,8 @@ async def lifespan(_: FastAPI):
     try:
         async with AsyncSessionLocal() as session:
             summary = await seed_coimbatore_data(session, seed_showtimes=True)
+            if any(summary.values()):
+                invalidate_cinema_caches()
             logger.info("Coimbatore seed check complete: %s", summary)
     except Exception:
         logger.warning("Skipping Coimbatore seed on startup (database unreachable)")
@@ -239,6 +252,15 @@ class MovieOut(BaseModel):
     release_date: date | str | None = None
     poster_url: str | None = None
     bms_movie_code: str | None = None
+    bms_slug: str | None = None
+    bms_event_url: str | None = None
+    bms_movie_url: str | None = None
+
+
+class MovieBmsMappingIn(BaseModel):
+    bms_movie_code: str | None = None
+    bms_slug: str | None = None
+    bms_event_url: str | None = None
 
 
 class SyncMoviesOut(BaseModel):
@@ -269,6 +291,10 @@ async def list_profiles(
     db: AsyncSession = Depends(get_db),
 ) -> list[ComfortProfileOut]:
     """Return all comfort profiles with their scoring weights and default constraints."""
+    cached = await profiles_cache.get("all")
+    if cached is not None:
+        return [ComfortProfileOut(**item) for item in cached]
+
     query = text(
         """
         SELECT
@@ -288,7 +314,7 @@ async def list_profiles(
     )
     result = await db.execute(query)
     rows = result.mappings().all()
-    return [
+    profiles_out = [
         ComfortProfileOut(
             code=row["code"],
             label_ta=row["label_ta"],
@@ -303,6 +329,10 @@ async def list_profiles(
         )
         for row in rows
     ]
+    await profiles_cache.set(
+        "all", [item.model_dump(mode="json") for item in profiles_out]
+    )
+    return profiles_out
 
 
 @app.get("/api/v1/movies", response_model=list[MovieOut])
@@ -310,13 +340,18 @@ async def list_movies(
     language: str | None = Query(default=None),
     db: AsyncSession = Depends(get_db),
 ) -> list[MovieOut]:
-    """Return active movies with an optional case-insensitive language filter."""
+    """Return active movies with an optional case-insensitive language filter (TTL cached)."""
+    lang_key = language.strip().lower() if language and language.strip() else "ALL"
+    cached = await movies_cache.get(lang_key)
+    if cached is not None:
+        return [MovieOut(**item) for item in cached]
+
     conditions = ["is_active = TRUE"]
     params: dict[str, Any] = {}
 
-    if language is not None and language.strip():
+    if lang_key != "ALL":
         conditions.append("LOWER(language) = LOWER(:language)")
-        params["language"] = language.strip()
+        params["language"] = language.strip()  # type: ignore[union-attr]
 
     where_clause = " AND ".join(conditions)
     query = text(
@@ -326,6 +361,8 @@ async def list_movies(
             tmdb_id,
             title,
             slug,
+            bms_slug,
+            bms_event_url,
             language,
             duration_min,
             release_date,
@@ -341,23 +378,39 @@ async def list_movies(
 
     movies: list[MovieOut] = []
     for row in rows:
-        duration_min = row["duration_min"]
+        row_dict = dict(row)
+        duration_min = row_dict["duration_min"]
+        bms_slug = row_dict.get("bms_slug") or clean_bms_movie_slug(
+            row_dict["title"], row_dict.get("slug")
+        )
+        bms_event_url = row_dict.get("bms_event_url")
+        bms_movie_url, _ = build_bookmyshow_movie_url(
+            movie_title=row_dict["title"],
+            slug=row_dict.get("slug"),
+            bms_slug=bms_slug,
+            bms_movie_code=row_dict.get("bms_movie_code"),
+            bms_event_url=bms_event_url,
+        )
         movies.append(
             MovieOut(
-                id=row["id"],
-                tmdb_id=row["tmdb_id"],
-                title=row["title"],
-                slug=row["slug"],
-                language=row["language"],
+                id=row_dict["id"],
+                tmdb_id=row_dict["tmdb_id"],
+                title=row_dict["title"],
+                slug=row_dict["slug"],
+                language=row_dict["language"],
                 duration_min=duration_min,
                 long_runtime_warning=bool(
                     duration_min is not None and duration_min > 150
                 ),
-                release_date=row["release_date"],
-                poster_url=row["poster_url"],
-                bms_movie_code=row["bms_movie_code"],
+                release_date=row_dict["release_date"],
+                poster_url=row_dict["poster_url"],
+                bms_movie_code=row_dict.get("bms_movie_code"),
+                bms_slug=bms_slug,
+                bms_event_url=bms_event_url,
+                bms_movie_url=bms_movie_url,
             )
         )
+    await movies_cache.set(lang_key, [m.model_dump(mode="json") for m in movies])
     return movies
 
 
@@ -386,6 +439,7 @@ async def admin_sync_movies(
 
     try:
         summary = await sync_now_playing_movies(db)
+        invalidate_movie_caches()
     except TMDBSyncError as exc:
         logger.exception("TMDB API fetch failed during movie sync")
         raise HTTPException(
@@ -412,3 +466,100 @@ async def admin_sync_movies(
         ) from exc
 
     return SyncMoviesOut(status="ok", **summary)
+
+
+@app.post("/api/v1/admin/movies/{movie_id}/bms-mapping")
+async def update_movie_bms_mapping(
+    movie_id: str,
+    payload: MovieBmsMappingIn,
+    x_sync_secret: str | None = Header(default=None, alias="x-sync-secret"),
+    db: AsyncSession = Depends(get_db),
+) -> dict[str, Any]:
+    """Attach exact BookMyShow movie code, slug, or event deep-link for a movie."""
+    expected_secret = os.getenv("SYNC_SECRET")
+    if not expected_secret:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Sync secret is not configured",
+        )
+    if not x_sync_secret or not hmac.compare_digest(
+        x_sync_secret.encode("utf-8"),
+        expected_secret.encode("utf-8"),
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid or missing x-sync-secret header",
+        )
+
+    try:
+        movie_uuid = UUID(movie_id.strip())
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Invalid movie_id UUID format",
+        ) from exc
+
+    movie_row = (
+        await db.execute(
+            text("SELECT id, title, slug FROM movies WHERE id = :movie_id"),
+            {"movie_id": movie_uuid},
+        )
+    ).mappings().first()
+    if movie_row is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Movie '{movie_uuid}' not found",
+        )
+
+    clean_slug = clean_bms_movie_slug(
+        movie_row["title"], movie_row["slug"], payload.bms_slug
+    )
+    code_clean = payload.bms_movie_code.strip() if payload.bms_movie_code else None
+    event_url_clean = payload.bms_event_url.strip() if payload.bms_event_url else None
+
+    await db.execute(
+        text(
+            """
+            UPDATE movies
+            SET bms_movie_code = :bms_movie_code,
+                bms_slug = :bms_slug,
+                bms_event_url = :bms_event_url
+            WHERE id = :movie_id
+            """
+        ),
+        {
+            "movie_id": movie_uuid,
+            "bms_movie_code": code_clean,
+            "bms_slug": clean_slug,
+            "bms_event_url": event_url_clean,
+        },
+    )
+    movie_bms_url, url_type = build_bookmyshow_movie_url(
+        movie_title=movie_row["title"],
+        slug=movie_row["slug"],
+        bms_slug=clean_slug,
+        bms_movie_code=code_clean,
+        bms_event_url=event_url_clean,
+    )
+    await db.execute(
+        text(
+            """
+            UPDATE showtimes
+            SET bms_showtime_url = :bms_url
+            WHERE movie_id = :movie_id
+            """
+        ),
+        {"movie_id": movie_uuid, "bms_url": movie_bms_url},
+    )
+    await db.commit()
+    invalidate_movie_caches()
+
+    return {
+        "status": "ok",
+        "movie_id": str(movie_uuid),
+        "bms_movie_code": code_clean,
+        "bms_slug": clean_slug,
+        "bms_event_url": event_url_clean,
+        "bms_movie_url": movie_bms_url,
+        "deep_link_type": url_type,
+    }

@@ -2,7 +2,10 @@ import asyncio
 from datetime import date, datetime, time, timedelta, timezone
 import hashlib
 import logging
+import re
 from typing import Any
+import unicodedata
+from urllib.parse import quote_plus
 from uuid import UUID
 
 from sqlalchemy import text
@@ -15,6 +18,7 @@ logger = logging.getLogger(__name__)
 
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 BOOKMYSHOW_COIMBATORE_CINEMAS_URL = "https://in.bookmyshow.com/coimbatore/cinemas"
+BOOKMYSHOW_COIMBATORE_MOVIES_URL = "https://in.bookmyshow.com/movies/coimbatore"
 BOOKMYSHOW_EXPLORE_URL = "https://in.bookmyshow.com/explore/movies-coimbatore"
 DEMO_ACCESSIBILITY_NOTE = (
     "Sample/demo accessibility metadata — confirm ramp, elevator, CC, and AD with the venue before travel."
@@ -72,6 +76,107 @@ def build_bookmyshow_venue_url(
         except ValueError:
             pass
     return base_url
+
+
+def clean_bms_movie_slug(
+    title: str | None,
+    slug: str | None = None,
+    bms_slug: str | None = None,
+) -> str:
+    """Return a clean BookMyShow-style movie slug without any trailing TMDB ID."""
+    if isinstance(bms_slug, str) and bms_slug.strip():
+        cleaned = re.sub(r"[^a-z0-9-]+", "-", bms_slug.strip().lower()).strip("-")
+        if cleaned:
+            return cleaned
+
+    if isinstance(slug, str) and slug.strip():
+        stripped = re.sub(r"-\d+$", "", slug.strip().lower()).strip("-")
+        if stripped:
+            return stripped
+
+    raw_title = (title or "movie").strip()
+    normalized = (
+        unicodedata.normalize("NFKD", raw_title)
+        .encode("ascii", "ignore")
+        .decode("ascii")
+    )
+    fallback = re.sub(r"[^a-z0-9]+", "-", normalized.lower()).strip("-")
+    return fallback or "movie"
+
+
+def build_bookmyshow_movie_url(
+    *,
+    movie_title: str | None = None,
+    slug: str | None = None,
+    bms_slug: str | None = None,
+    bms_movie_code: str | None = None,
+    bms_event_url: str | None = None,
+    bms_showtime_url: str | None = None,
+    show_date: str | None = None,
+    venue_name: str | None = None,
+) -> tuple[str, str]:
+    """Resolve the best BookMyShow Coimbatore movie/showtime deep-link and its source type."""
+    yyyymmdd: str | None = None
+    if show_date and show_date.strip():
+        try:
+            yyyymmdd = date.fromisoformat(show_date.strip()).strftime("%Y%m%d")
+        except ValueError:
+            yyyymmdd = None
+
+    # 1. Explicit showtime deep-link stored on `showtimes`
+    if isinstance(bms_showtime_url, str) and bms_showtime_url.strip():
+        st_url = bms_showtime_url.strip()
+        lower_st = st_url.lower()
+        if (
+            ("/buytickets/" in lower_st or "/movies/" in lower_st)
+            and "/cinemas/" not in lower_st
+            and "/explore/" not in lower_st
+        ):
+            if yyyymmdd:
+                if re.search(r"/\d{8}/?$", st_url):
+                    st_url = re.sub(r"/\d{8}/?$", f"/{yyyymmdd}", st_url)
+                elif st_url.rstrip("/").endswith("-MT"):
+                    st_url = f"{st_url.rstrip('/')}/{yyyymmdd}"
+            return st_url, "showtime_deep_link"
+
+    # 2. Exact BookMyShow event code (`ET00...`) -> Coimbatore buytickets or movie page
+    code_clean = (bms_movie_code or "").strip()
+    clean_slug = clean_bms_movie_slug(movie_title, slug, bms_slug)
+    if code_clean:
+        if yyyymmdd:
+            return (
+                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{code_clean}-MT/{yyyymmdd}",
+                "movie_coimbatore_buytickets",
+            )
+        if isinstance(bms_event_url, str) and bms_event_url.strip():
+            return bms_event_url.strip(), "movie_coimbatore_event"
+        return (
+            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{code_clean}",
+            "movie_coimbatore_event",
+        )
+
+    # 3. Stored direct BookMyShow event URL on `movies`
+    if isinstance(bms_event_url, str) and bms_event_url.strip():
+        ev_url = bms_event_url.strip()
+        if yyyymmdd and "/buytickets/" in ev_url.lower():
+            if re.search(r"/\d{8}/?$", ev_url):
+                ev_url = re.sub(r"/\d{8}/?$", f"/{yyyymmdd}", ev_url)
+            elif ev_url.rstrip("/").endswith("-MT"):
+                ev_url = f"{ev_url.rstrip('/')}/{yyyymmdd}"
+        return ev_url, "movie_coimbatore_event"
+
+    # 4. Fallback for movie without BMS event code: exact movie Coimbatore search/listing
+    if movie_title and movie_title.strip():
+        query = quote_plus(movie_title.strip())
+        return (
+            f"{BOOKMYSHOW_EXPLORE_URL}?q={query}",
+            "movie_coimbatore_fallback",
+        )
+
+    # 5. Last resort if no movie context was passed at all
+    if venue_name and venue_name.strip():
+        return build_bookmyshow_venue_url(venue_name, show_date), "venue_fallback"
+    return BOOKMYSHOW_COIMBATORE_MOVIES_URL, "city_fallback"
 
 
 def _ft_to_m(ft: float) -> float:
@@ -566,12 +671,90 @@ def build_demo_slots_for_screen(
     return slots
 
 
-async def ensure_auditorium_columns(db: AsyncSession) -> None:
-    """Idempotently ensure screen-level spec & layout columns exist on `auditoriums`."""
+def pick_deterministic_screens_for_movie(
+    *,
+    movie_id: UUID | str,
+    venue_name: str,
+    screens: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Deterministically assign 1-2 specific screens in a venue for an unseeded movie."""
+    if not screens:
+        return []
+    if len(screens) == 1:
+        return [screens[0]]
+
+    digest = hashlib.sha256(f"{movie_id}:{venue_name}".encode("utf-8")).digest()
+    first_idx = digest[0] % len(screens)
+    picked = [screens[first_idx]]
+    if len(screens) >= 4:
+        second_idx = (first_idx + 1 + (digest[1] % (len(screens) - 1))) % len(screens)
+        if second_idx != first_idx:
+            picked.append(screens[second_idx])
+    picked.sort(key=lambda s: int(s.get("screen_number") or 0))
+    return picked
+
+
+def assign_movies_to_theatre_screens(
+    *,
+    movies: list[dict[str, Any]],
+    venue_name: str,
+    screens: list[dict[str, Any]],
+) -> dict[int, list[dict[str, Any]]]:
+    """Map active movies cleanly to numbered screens (`screen_index -> [movie_rows]`).
+
+    Ensures multi-screen theatres show distinct active movies across screens
+    (instead of showing all movies identically on every screen).
+    """
+    if not screens or not movies:
+        return {}
+
+    num_screens = len(screens)
+    mapping: dict[int, list[dict[str, Any]]] = {idx: [] for idx in range(num_screens)}
+
+    if num_screens == 1:
+        # Single-screen venue rotates top 1-2 active movies across the day
+        for movie in movies[: min(2, len(movies))]:
+            mapping[0].append(movie)
+        return mapping
+
+    # Each screen gets a clear primary active movie; popular lead releases may also
+    # occupy a secondary large-format/high-capacity hall cleanly.
+    pool = movies[: min(len(movies), max(num_screens, 5))]
+    for s_idx in range(num_screens):
+        primary = pool[s_idx % len(pool)]
+        mapping[s_idx].append(primary)
+
+    # Guarantee top min(num_screens, 5) active movies play in this theatre cleanly
+    covered_ids = {m["id"] for lst in mapping.values() for m in lst}
+    for m_idx, movie in enumerate(pool):
+        if movie["id"] not in covered_ids:
+            target_screen = (m_idx * 2) % num_screens
+            mapping[target_screen].append(movie)
+            covered_ids.add(movie["id"])
+
+    return mapping
+
+
+async def ensure_auditorium_columns(db: AsyncSession) -> bool:
+    """Idempotently ensure screen-level, BMS slug/url, and index columns exist.
+
+    Returns True if `screen_number` migration was newly applied and existing demo
+    showtimes should be refreshed cleanly to reflect exact screen-to-movie mapping.
+    """
+    await db.execute(
+        text(
+            """
+            ALTER TABLE movies
+                ADD COLUMN IF NOT EXISTS bms_slug varchar(255),
+                ADD COLUMN IF NOT EXISTS bms_event_url text
+            """
+        )
+    )
     await db.execute(
         text(
             """
             ALTER TABLE auditoriums
+                ADD COLUMN IF NOT EXISTS screen_number integer,
                 ADD COLUMN IF NOT EXISTS capacity integer,
                 ADD COLUMN IF NOT EXISTS capacity_verified boolean NOT NULL DEFAULT false,
                 ADD COLUMN IF NOT EXISTS audio_system varchar(80),
@@ -582,6 +765,66 @@ async def ensure_auditorium_columns(db: AsyncSession) -> None:
             """
         )
     )
+    await db.execute(
+        text(
+            """
+            UPDATE movies
+            SET bms_slug = NULLIF(REGEXP_REPLACE(slug, '-[0-9]+$', ''), '')
+            WHERE bms_slug IS NULL
+              AND slug IS NOT NULL
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_movies_active_release
+                ON movies (is_active, release_date DESC, title)
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_auditoriums_venue_screen
+                ON auditoriums (venue_id, screen_number, name)
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_showtimes_movie_aud_time
+                ON showtimes (movie_id, auditorium_id, start_time)
+                WHERE is_active = TRUE
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_showtimes_aud_time
+                ON showtimes (auditorium_id, start_time)
+                WHERE is_active = TRUE
+            """
+        )
+    )
+    missing_screen_nums = (
+        await db.execute(
+            text(
+                """
+                SELECT EXISTS (
+                    SELECT 1
+                    FROM auditoriums a
+                    JOIN venues v ON v.id = a.venue_id
+                    WHERE v.city_code = 'COIMBATORE'
+                      AND a.screen_number IS NULL
+                )
+                """
+            )
+        )
+    ).scalar_one()
+    return bool(missing_screen_nums)
 
 
 async def seed_coimbatore_data(
@@ -602,7 +845,7 @@ async def _seed_with_session(
     *,
     seed_showtimes: bool,
 ) -> dict[str, int]:
-    await ensure_auditorium_columns(db)
+    needs_screen_mapping_refresh = await ensure_auditorium_columns(db)
 
     existing_venues_rows = (
         await db.execute(
@@ -680,6 +923,7 @@ async def _seed_with_session(
                     a.id,
                     a.venue_id,
                     a.name,
+                    a.screen_number,
                     a.screen_width_m,
                     a.screen_height_m,
                     a.projection_type,
@@ -716,14 +960,15 @@ async def _seed_with_session(
     auditorium_map: dict[tuple[UUID, str], UUID] = {}
     for cinema in COIMBATORE_CINEMAS:
         venue_id = venue_id_by_name[cinema["name"]]
-        for scr in cinema["screens"]:
+        for screen_number, scr in enumerate(cinema["screens"], start=1):
             key = (venue_id, scr["name"])
             if key in auds_by_venue_and_name:
                 existing = auds_by_venue_and_name[key]
                 aud_id = existing["id"]
                 is_exact = existing.get("layout_source") == "exact_verified"
                 specs_differ = (
-                    abs(float(existing.get("screen_width_m") or 0) - float(scr["screen_width_m"])) > 0.01
+                    existing.get("screen_number") != screen_number
+                    or abs(float(existing.get("screen_width_m") or 0) - float(scr["screen_width_m"])) > 0.01
                     or abs(float(existing.get("screen_height_m") or 0) - float(scr["screen_height_m"])) > 0.01
                     or (existing.get("projection_type") or "") != scr["projection_type"]
                     or (existing.get("projection_label") or "") != scr["projection_label"]
@@ -739,7 +984,8 @@ async def _seed_with_session(
                         text(
                             """
                             UPDATE auditoriums
-                            SET screen_width_m = :screen_width_m,
+                            SET screen_number = :screen_number,
+                                screen_width_m = :screen_width_m,
                                 screen_height_m = :screen_height_m,
                                 projection_type = :projection_type,
                                 projection_label = :projection_label,
@@ -752,6 +998,7 @@ async def _seed_with_session(
                         ),
                         {
                             "id": aud_id,
+                            "screen_number": screen_number,
                             "screen_width_m": scr["screen_width_m"],
                             "screen_height_m": scr["screen_height_m"],
                             "projection_type": scr["projection_type"],
@@ -772,6 +1019,7 @@ async def _seed_with_session(
                         INSERT INTO auditoriums (
                             venue_id,
                             name,
+                            screen_number,
                             screen_width_m,
                             screen_height_m,
                             screen_bottom_elev_m,
@@ -794,6 +1042,7 @@ async def _seed_with_session(
                         VALUES (
                             :venue_id,
                             :name,
+                            :screen_number,
                             :screen_width_m,
                             :screen_height_m,
                             1.80,
@@ -819,6 +1068,7 @@ async def _seed_with_session(
                     {
                         "venue_id": venue_id,
                         "name": scr["name"],
+                        "screen_number": screen_number,
                         "screen_width_m": scr["screen_width_m"],
                         "screen_height_m": scr["screen_height_m"],
                         "projection_type": scr["projection_type"],
@@ -837,77 +1087,106 @@ async def _seed_with_session(
     if seed_showtimes:
         today_ist = datetime.now(IST_TZ).date()
         target_dates = [today_ist + timedelta(days=offset) for offset in range(3)]
-        active_movies = (
+        active_movies = [
+            dict(r)
+            for r in (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, title, slug, bms_slug, bms_movie_code, bms_event_url
+                        FROM movies
+                        WHERE is_active = TRUE
+                        ORDER BY release_date DESC NULLS LAST, title ASC
+                        LIMIT 10
+                        """
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        ]
+
+        # When `screen_number` migration newly runs, replace legacy broadcast showtimes
+        # (where every movie played on every screen) with exact per-screen mappings,
+        # provided no `handoff_events` reference those rows.
+        if needs_screen_mapping_refresh and active_movies:
             await db.execute(
                 text(
                     """
-                    SELECT id, slug, bms_movie_code
-                    FROM movies
-                    WHERE is_active = TRUE
-                    ORDER BY release_date DESC NULLS LAST, title ASC
-                    LIMIT 10
+                    DELETE FROM showtimes s
+                    USING auditoriums a, venues v
+                    WHERE s.auditorium_id = a.id
+                      AND a.venue_id = v.id
+                      AND v.city_code = 'COIMBATORE'
+                      AND (s.start_time AT TIME ZONE 'Asia/Kolkata')::date >= :today_ist
+                      AND NOT EXISTS (
+                          SELECT 1 FROM handoff_events h WHERE h.showtime_id = s.id
+                      )
                     """
-                )
+                ),
+                {"today_ist": today_ist},
             )
-        ).mappings().all()
 
-        existing_showtime_movies = set(
+        existing_showtimes_count = int(
             (
                 await db.execute(
                     text(
                         """
-                        SELECT DISTINCT movie_id
-                        FROM showtimes
-                        WHERE (start_time AT TIME ZONE 'Asia/Kolkata')::date >= :today_ist
+                        SELECT COUNT(*)
+                        FROM showtimes s
+                        JOIN auditoriums a ON a.id = s.auditorium_id
+                        JOIN venues v ON v.id = a.venue_id
+                        WHERE v.city_code = 'COIMBATORE'
+                          AND (s.start_time AT TIME ZONE 'Asia/Kolkata')::date >= :today_ist
                         """
                     ),
                     {"today_ist": today_ist},
                 )
-            )
-            .scalars()
-            .all()
+            ).scalar_one()
         )
 
         showtime_rows_to_insert: list[dict[str, Any]] = []
-        for movie in active_movies:
-            movie_id = movie["id"]
-            if movie_id in existing_showtime_movies:
-                continue
-
-            slug = (movie["slug"] or "").strip()
-            bms_code = (movie["bms_movie_code"] or "").strip()
-            movie_url = (
-                f"https://in.bookmyshow.com/movies/{slug}/{bms_code}"
-                if slug and bms_code
-                else None
-            )
-
+        if existing_showtimes_count == 0 and active_movies:
             for cinema in COIMBATORE_CINEMAS:
                 venue_id = venue_id_by_name[cinema["name"]]
-                for scr in cinema["screens"]:
+                screen_movie_map = assign_movies_to_theatre_screens(
+                    movies=active_movies,
+                    venue_name=cinema["name"],
+                    screens=cinema["screens"],
+                )
+                for s_idx, scr in enumerate(cinema["screens"]):
                     auditorium_id = auditorium_map[(venue_id, scr["name"])]
-                    for target_date in target_dates:
-                        bms_url = movie_url or build_bookmyshow_venue_url(
-                            cinema["name"], target_date.isoformat()
-                        )
-                        for slot in build_demo_slots_for_screen(
-                            movie_id=movie_id,
-                            venue_name=cinema["name"],
-                            screen=scr,
-                            target_date=target_date,
-                        ):
-                            showtime_rows_to_insert.append(
-                                {
-                                    "movie_id": movie_id,
-                                    "auditorium_id": auditorium_id,
-                                    "start_time": slot["start_time"],
-                                    "format": slot["format"],
-                                    "cc_enabled": slot["cc_enabled"],
-                                    "ad_enabled": slot["ad_enabled"],
-                                    "bms_showtime_url": bms_url,
-                                    "is_active": True,
-                                }
+                    assigned_movies = screen_movie_map.get(s_idx, [])
+                    for movie in assigned_movies:
+                        movie_id = movie["id"]
+                        for target_date in target_dates:
+                            bms_url, _ = build_bookmyshow_movie_url(
+                                movie_title=movie["title"],
+                                slug=movie["slug"],
+                                bms_slug=movie.get("bms_slug"),
+                                bms_movie_code=movie.get("bms_movie_code"),
+                                bms_event_url=movie.get("bms_event_url"),
+                                show_date=target_date.isoformat(),
+                                venue_name=cinema["name"],
                             )
+                            for slot in build_demo_slots_for_screen(
+                                movie_id=movie_id,
+                                venue_name=cinema["name"],
+                                screen=scr,
+                                target_date=target_date,
+                            ):
+                                showtime_rows_to_insert.append(
+                                    {
+                                        "movie_id": movie_id,
+                                        "auditorium_id": auditorium_id,
+                                        "start_time": slot["start_time"],
+                                        "format": slot["format"],
+                                        "cc_enabled": slot["cc_enabled"],
+                                        "ad_enabled": slot["ad_enabled"],
+                                        "bms_showtime_url": bms_url,
+                                        "is_active": True,
+                                    }
+                                )
 
         if showtime_rows_to_insert:
             await db.execute(

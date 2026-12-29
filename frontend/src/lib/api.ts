@@ -1,7 +1,13 @@
+import {
+  getCached,
+  invalidateCacheByPrefix,
+  setCached,
+} from "@/lib/cache";
 import type {
   BookMyShowHandoffRequest,
   BookMyShowHandoffResponse,
   Cinema,
+  CinemaScheduleResponse,
   CinemaScreensResponse,
   ComfortProfile,
   ExactLayoutUpdateRequest,
@@ -70,54 +76,112 @@ async function requestJson<T>(
   return (await response.json()) as T;
 }
 
+async function fetchWithClientCache<T>(
+  cacheKey: string,
+  path: string,
+  signal?: AbortSignal,
+  forceRefresh = false
+): Promise<T> {
+  if (!forceRefresh) {
+    const cached = getCached<T>(cacheKey);
+    if (cached !== null) {
+      return cached;
+    }
+  }
+  const fresh = await requestJson<T>(path, { signal });
+  setCached(cacheKey, fresh);
+  return fresh;
+}
+
 export function fetchHealth(signal?: AbortSignal): Promise<HealthResponse> {
   return requestJson<HealthResponse>("/api/v1/health", { signal });
 }
 
-export function fetchProfiles(signal?: AbortSignal): Promise<ComfortProfile[]> {
-  return requestJson<ComfortProfile[]>("/api/v1/profiles", { signal });
+export function fetchProfiles(
+  signal?: AbortSignal,
+  forceRefresh = false
+): Promise<ComfortProfile[]> {
+  return fetchWithClientCache<ComfortProfile[]>(
+    "profiles:all",
+    "/api/v1/profiles",
+    signal,
+    forceRefresh
+  );
 }
 
 export function fetchMovies(
   language?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<Movie[]> {
+  const langKey =
+    language && language !== "ALL" ? language.trim().toLowerCase() : "ALL";
   const qs =
-    language && language !== "ALL"
-      ? `?language=${encodeURIComponent(language)}`
-      : "";
-  return requestJson<Movie[]>(`/api/v1/movies${qs}`, { signal });
+    langKey !== "ALL" ? `?language=${encodeURIComponent(langKey)}` : "";
+  return fetchWithClientCache<Movie[]>(
+    `movies:${langKey}`,
+    `/api/v1/movies${qs}`,
+    signal,
+    forceRefresh
+  );
 }
 
 export function fetchCinemas(
   city = "Coimbatore",
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<Cinema[]> {
-  return requestJson<Cinema[]>(
+  const cityKey = city.trim().toLowerCase();
+  return fetchWithClientCache<Cinema[]>(
+    `cinemas:${cityKey}`,
     `/api/v1/cinemas?city=${encodeURIComponent(city)}`,
-    { signal }
+    signal,
+    forceRefresh
   );
 }
 
 export function fetchCinemaScreens(
   venueId: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<CinemaScreensResponse> {
-  return requestJson<CinemaScreensResponse>(
+  return fetchWithClientCache<CinemaScreensResponse>(
+    `screens:${venueId}`,
     `/api/v1/cinemas/${encodeURIComponent(venueId)}/screens`,
-    { signal }
+    signal,
+    forceRefresh
+  );
+}
+
+export function fetchCinemaSchedule(
+  venueId: string,
+  date?: string,
+  signal?: AbortSignal,
+  forceRefresh = false
+): Promise<CinemaScheduleResponse> {
+  const dateKey = date || "today";
+  const qs = date ? `?date=${encodeURIComponent(date)}` : "";
+  return fetchWithClientCache<CinemaScheduleResponse>(
+    `schedule:${venueId}:${dateKey}`,
+    `/api/v1/cinemas/${encodeURIComponent(venueId)}/schedule${qs}`,
+    signal,
+    forceRefresh
   );
 }
 
 export function fetchMovieShowtimes(
   movieId: string,
   date?: string,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  forceRefresh = false
 ): Promise<MovieShowtimesResponse> {
+  const dateKey = date || "today";
   const qs = date ? `?date=${encodeURIComponent(date)}` : "";
-  return requestJson<MovieShowtimesResponse>(
+  return fetchWithClientCache<MovieShowtimesResponse>(
+    `showtimes:${movieId}:${dateKey}`,
     `/api/v1/movies/${encodeURIComponent(movieId)}/showtimes${qs}`,
-    { signal }
+    signal,
+    forceRefresh
   );
 }
 
@@ -143,13 +207,13 @@ export function scoreGroupSeats(
   });
 }
 
-export function saveAuditoriumLayout(
+export async function saveAuditoriumLayout(
   auditoriumId: string,
   syncSecret: string,
   payload: ExactLayoutUpdateRequest,
   signal?: AbortSignal
 ): Promise<ExactLayoutUpdateResponse> {
-  return requestJson<ExactLayoutUpdateResponse>(
+  const res = await requestJson<ExactLayoutUpdateResponse>(
     `/api/v1/admin/auditoriums/${encodeURIComponent(auditoriumId)}/layout`,
     {
       method: "POST",
@@ -160,6 +224,11 @@ export function saveAuditoriumLayout(
       signal,
     }
   );
+  invalidateCacheByPrefix("cinemas:");
+  invalidateCacheByPrefix("screens:");
+  invalidateCacheByPrefix("schedule:");
+  invalidateCacheByPrefix("showtimes:");
+  return res;
 }
 
 export function createBookMyShowHandoff(

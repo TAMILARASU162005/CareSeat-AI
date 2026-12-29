@@ -92,6 +92,12 @@ export const UI_COPY: Record<
     menuResetFlow: string;
     menuStatusLabel: string;
     menuLanguageLabel: string;
+    browseByMovieMode: string;
+    browseByTheatreMode: string;
+    filterByMovieTab: string;
+    browseByScreenTab: string;
+    totalScreensBadge: string;
+    pinchZoomHint: string;
   }
 > = {
   en: {
@@ -171,6 +177,12 @@ export const UI_COPY: Record<
     menuResetFlow: "Start Over / Reset",
     menuStatusLabel: "API Status",
     menuLanguageLabel: "Language",
+    browseByMovieMode: "Choose by Movie",
+    browseByTheatreMode: "Explore Coimbatore Theatres",
+    filterByMovieTab: "Filter by Movie",
+    browseByScreenTab: "Browse by Screen",
+    totalScreensBadge: "Total Screens",
+    pinchZoomHint: "Pinch or tap +/- to zoom seats on mobile",
   },
   ta: {
     subtitle: "திரையரங்கு வாரியான இருக்கை சௌகரிய வழிகாட்டி · BookMyShow இணைப்பு",
@@ -249,5 +261,11 @@ export const UI_COPY: Record<
     menuResetFlow: "புதிதாகத் தொடங்கு / Reset",
     menuStatusLabel: "சர்வர் நிலை",
     menuLanguageLabel: "மொழி",
+    browseByMovieMode: "திரைப்படம் வாரியாக",
+    browseByTheatreMode: "கோவை திரையரங்குகள்",
+    filterByMovieTab: "படம் வாரியாக (Filter by Movie)",
+    browseByScreenTab: "திரை வாரியாக (Browse by Screen)",
+    totalScreensBadge: "மொத்த திரைகள்",
+    pinchZoomHint: "விரல்களால் pinch அல்லது +/- மூலம் zoom செய்யலாம்",
   },
 };

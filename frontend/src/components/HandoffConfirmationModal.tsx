@@ -17,6 +17,21 @@ interface HandoffConfirmationModalProps {
   onClose: () => void;
 }
 
+function formatDeepLinkBadge(deepLinkType?: string): string | null {
+  switch (deepLinkType) {
+    case "showtime_deep_link":
+      return "Direct Showtime Deep-Link";
+    case "movie_coimbatore_buytickets":
+      return "Exact Coimbatore Movie Showtimes Link";
+    case "movie_coimbatore_event":
+      return "Direct BookMyShow Movie Event Link";
+    case "movie_coimbatore_fallback":
+      return "Coimbatore Movie Lookup Fallback";
+    default:
+      return null;
+  }
+}
+
 export function HandoffConfirmationModal({
   uiLang,
   handoff,
@@ -24,6 +39,7 @@ export function HandoffConfirmationModal({
 }: HandoffConfirmationModalProps) {
   const t = UI_COPY[uiLang];
   const [copied, setCopied] = useState(false);
+  const linkBadge = formatDeepLinkBadge(handoff.deep_link_type);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -61,10 +77,17 @@ export function HandoffConfirmationModal({
       >
         <div className="flex items-start justify-between gap-4">
           <div>
-            <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3 py-0.5 text-[11px] font-semibold text-emerald-200">
-              <CheckIcon className="h-3.5 w-3.5" />
-              {t.checklistCopiedBadge}
-            </span>
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1.5 rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3 py-0.5 text-[11px] font-semibold text-emerald-200">
+                <CheckIcon className="h-3.5 w-3.5" />
+                {t.checklistCopiedBadge}
+              </span>
+              {linkBadge && (
+                <span className="rounded-full border border-blue-400/40 bg-blue-500/15 px-2.5 py-0.5 text-[10px] font-semibold text-blue-200">
+                  {linkBadge}
+                </span>
+              )}
+            </div>
             <h3
               id="bms-handoff-title"
               className="mt-2 text-lg font-bold text-white"

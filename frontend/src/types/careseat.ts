@@ -50,6 +50,9 @@ export interface Movie {
   release_date: string | null;
   poster_url: string | null;
   bms_movie_code: string | null;
+  bms_slug?: string | null;
+  bms_event_url?: string | null;
+  bms_movie_url?: string | null;
 }
 
 export interface CinemaAccessibility {
@@ -65,6 +68,7 @@ export interface CinemaAccessibility {
 export interface CinemaScreen {
   id: string;
   venue_id: string;
+  screen_number: number;
   name: string;
   capacity: number;
   capacity_verified: boolean;
@@ -101,6 +105,7 @@ export interface CinemaScreensResponse {
   venue_name: string;
   area: string;
   address: string;
+  total_screens: number;
   bms_venue_code: string | null;
   bms_venue_url: string;
   accessibility: CinemaAccessibility;
@@ -110,6 +115,7 @@ export interface CinemaScreensResponse {
 export interface ShowtimeSlot {
   id: string | null;
   auditorium_id: string;
+  screen_number: number;
   screen_name: string;
   audio_system: string;
   projection_type: string;
@@ -125,6 +131,8 @@ export interface ShowtimeSlot {
   format: string;
   cc_enabled: boolean;
   ad_enabled: boolean;
+  bms_showtime_url?: string | null;
+  bms_movie_url?: string | null;
   is_demo: boolean;
 }
 
@@ -134,6 +142,8 @@ export interface CinemaShowtimes {
   name: string;
   area: string;
   address: string;
+  total_screens: number;
+  mapped_screen_numbers: number[];
   bms_venue_code: string | null;
   bms_venue_url: string;
   projection_type: string;
@@ -150,10 +160,70 @@ export interface DateOption {
 export interface MovieShowtimesResponse {
   movie_id: string;
   movie_title: string;
+  bms_movie_url: string;
   date: string;
   available_dates: DateOption[];
   is_demo: boolean;
   cinemas: CinemaShowtimes[];
+}
+
+export interface CinemaMovieSummary {
+  movie_id: string;
+  title: string;
+  slug: string;
+  language: string;
+  duration_min: number;
+  poster_url: string | null;
+  bms_movie_code: string | null;
+  bms_movie_url: string;
+  formats: string[];
+  screen_numbers: number[];
+  screen_names: string[];
+  showtime_count: number;
+}
+
+export interface ScreenScheduleMovie {
+  movie_id: string;
+  title: string;
+  slug: string;
+  language: string;
+  duration_min: number;
+  poster_url: string | null;
+  bms_movie_code: string | null;
+  bms_movie_url: string;
+  showtimes: ShowtimeSlot[];
+}
+
+export interface ScreenSchedule {
+  screen_number: number;
+  auditorium_id: string;
+  screen_name: string;
+  capacity: number;
+  capacity_verified: boolean;
+  screen_width_ft: number;
+  screen_height_ft: number;
+  audio_system: string;
+  projection_type: string;
+  projection_label: string;
+  default_format: string;
+  has_recliners: boolean;
+  layout_source: LayoutSource;
+  movies: ScreenScheduleMovie[];
+}
+
+export interface CinemaScheduleResponse {
+  venue_id: string;
+  venue_name: string;
+  area: string;
+  address: string;
+  total_screens: number;
+  bms_venue_code: string | null;
+  bms_venue_url: string;
+  date: string;
+  available_dates: DateOption[];
+  accessibility: CinemaAccessibility;
+  movies_playing: CinemaMovieSummary[];
+  screens: ScreenSchedule[];
 }
 
 export interface SubScores {
@@ -325,6 +395,8 @@ export interface ExactLayoutUpdateResponse {
 export interface BookMyShowHandoffRequest {
   movie_id?: string | null;
   movie_title?: string | null;
+  showtime_id?: string | null;
+  bms_showtime_url?: string | null;
   venue_name?: string | null;
   screen_name?: string | null;
   show_date?: string | null;
@@ -338,6 +410,7 @@ export interface BookMyShowHandoffRequest {
 
 export interface BookMyShowHandoffResponse {
   bookmyshow_url: string;
+  deep_link_type?: string;
   has_selected_seats: boolean;
   copy_text: string;
   notice_ta: string;

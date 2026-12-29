@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useMemo } from "react";
+import React, { useMemo, useRef, useState } from "react";
 
 import {
   AisleIcon,
@@ -100,11 +100,47 @@ export function SeatHeatmap({
   onInspectSeat,
 }: SeatHeatmapProps) {
   const t = UI_COPY[uiLang];
+  const [zoomScale, setZoomScale] = useState(1);
+  const pinchStartRef = useRef<{ dist: number; scale: number } | null>(null);
+
+  const clampZoom = (val: number) => Math.max(0.75, Math.min(1.65, Number(val.toFixed(2))));
+
+  const handleTouchStart = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      pinchStartRef.current = {
+        dist: Math.hypot(dx, dy),
+        scale: zoomScale,
+      };
+    }
+  };
+
+  const handleTouchMove = (e: React.TouchEvent<HTMLDivElement>) => {
+    if (e.touches.length === 2 && pinchStartRef.current) {
+      const dx = e.touches[0].clientX - e.touches[1].clientX;
+      const dy = e.touches[0].clientY - e.touches[1].clientY;
+      const dist = Math.hypot(dx, dy);
+      if (pinchStartRef.current.dist > 10) {
+        const ratio = dist / pinchStartRef.current.dist;
+        setZoomScale(clampZoom(pinchStartRef.current.scale * ratio));
+      }
+    }
+  };
+
+  const handleTouchEnd = () => {
+    pinchStartRef.current = null;
+  };
 
   const rows = useMemo(() => {
     const grouped = new Map<
       string,
-      { rowIndex: number; seatsByCol: Map<number, ScoredSeat>; isReclinerRow: boolean; isLevelEntryRow: boolean }
+      {
+        rowIndex: number;
+        seatsByCol: Map<number, ScoredSeat>;
+        isReclinerRow: boolean;
+        isLevelEntryRow: boolean;
+      }
     >();
 
     for (const seat of seats) {
@@ -145,6 +181,12 @@ export function SeatHeatmap({
     [effectiveMaxCols]
   );
 
+  // Crisp dimension sizing driven by zoomScale so native mobile scroll + touch targets stay exact
+  const baseTileW = compactMode ? 36 : 44;
+  const baseTileH = compactMode ? 40 : 48;
+  const tileW = Math.round(baseTileW * zoomScale);
+  const tileH = Math.round(baseTileH * zoomScale);
+
   return (
     <div className="rounded-2xl border border-white/10 bg-white/[0.03] p-4 backdrop-blur-xl sm:p-6">
       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -172,13 +214,13 @@ export function SeatHeatmap({
           </p>
         </div>
 
-        {/* Ergonomic vs Sound Zone Switcher */}
+        {/* Layer Switcher + Touch Zoom Controls */}
         <div className="flex flex-wrap items-center gap-2">
           <div className="inline-flex rounded-xl border border-white/15 bg-black/50 p-1 text-xs">
             <button
               type="button"
               onClick={() => onChangeHeatmapLayer("comfort")}
-              className={`rounded-lg px-2.5 py-1 font-semibold transition ${
+              className={`min-h-[34px] rounded-lg px-2.5 py-1 font-semibold transition ${
                 heatmapLayer === "comfort"
                   ? "bg-blue-500 text-white shadow-[0_0_12px_rgba(59,130,246,0.45)]"
                   : "text-zinc-400 hover:text-white"
@@ -189,7 +231,7 @@ export function SeatHeatmap({
             <button
               type="button"
               onClick={() => onChangeHeatmapLayer("audio")}
-              className={`inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
+              className={`inline-flex min-h-[34px] items-center gap-1 rounded-lg px-2.5 py-1 font-semibold transition ${
                 heatmapLayer === "audio"
                   ? "bg-cyan-500 text-zinc-950 shadow-[0_0_12px_rgba(34,211,238,0.45)]"
                   : "text-zinc-400 hover:text-white"
@@ -197,6 +239,36 @@ export function SeatHeatmap({
             >
               <SpeakerIcon className="h-3.5 w-3.5" />
               <span>{t.layerAudio}</span>
+            </button>
+          </div>
+
+          <div
+            className="inline-flex items-center gap-1 rounded-xl border border-white/15 bg-black/50 p-1 text-xs"
+            aria-label="Seat layout zoom controls"
+          >
+            <button
+              type="button"
+              onClick={() => setZoomScale((z) => clampZoom(z - 0.15))}
+              className="flex h-7 w-7 items-center justify-center rounded-lg font-mono font-bold text-zinc-200 hover:bg-white/15"
+              title="Zoom out"
+            >
+              −
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomScale(1)}
+              className="min-w-[44px] rounded-lg px-1.5 py-1 font-mono text-[11px] font-semibold text-zinc-300 hover:bg-white/15"
+              title="Reset zoom"
+            >
+              {Math.round(zoomScale * 100)}%
+            </button>
+            <button
+              type="button"
+              onClick={() => setZoomScale((z) => clampZoom(z + 0.15))}
+              className="flex h-7 w-7 items-center justify-center rounded-lg font-mono font-bold text-zinc-200 hover:bg-white/15"
+              title="Zoom in"
+            >
+              +
             </button>
           </div>
 
@@ -290,7 +362,11 @@ export function SeatHeatmap({
         )}
       </div>
 
-      {/* Variable-dimension Seat Matrix with Real Aisle Gaps */}
+      <p className="mt-2 text-center text-[10px] text-zinc-500 sm:hidden">
+        {t.pinchZoomHint}
+      </p>
+
+      {/* Variable-dimension Touch-Scrollable + Pinch-to-Zoom Seat Matrix */}
       {loading && seats.length === 0 ? (
         <div className="mt-5 space-y-2">
           {Array.from({ length: 10 }).map((_, rIdx) => (
@@ -305,7 +381,12 @@ export function SeatHeatmap({
           ))}
         </div>
       ) : (
-        <div className="mt-5 overflow-x-auto pb-3">
+        <div
+          className="mt-4 overflow-x-auto overscroll-x-contain pb-3 touch-pan-x touch-pan-y"
+          onTouchStart={handleTouchStart}
+          onTouchMove={handleTouchMove}
+          onTouchEnd={handleTouchEnd}
+        >
           <div className="inline-block min-w-full space-y-1.5">
             {rows.map(([rowLabel, rowData]) => (
               <div
@@ -334,13 +415,14 @@ export function SeatHeatmap({
                   {columns.map((colIdx) => {
                     const seat = rowData.seatsByCol.get(colIdx);
                     const hasAisleAfter = aisleSet.has(colIdx);
-                    const tileWidth = compactMode ? "w-9" : "w-11";
-                    const tileHeight = compactMode ? "h-10" : "h-12";
 
                     if (!seat) {
                       return (
                         <React.Fragment key={colIdx}>
-                          <div className={`${tileWidth} ${tileHeight} shrink-0`} />
+                          <div
+                            style={{ width: tileW, height: tileH }}
+                            className="shrink-0"
+                          />
                           {hasAisleAfter && (
                             <div
                               aria-hidden="true"
@@ -364,8 +446,9 @@ export function SeatHeatmap({
                         <button
                           type="button"
                           onClick={() => onInspectSeat(seat)}
+                          style={{ width: tileW, height: tileH }}
                           title={`${seat.seat_label} · Comfort ${seat.score} (${seat.grade}) · Audio ${seat.audio_score}`}
-                          className={`relative flex ${tileWidth} ${tileHeight} shrink-0 flex-col items-center justify-between rounded-lg border px-1 py-1 text-center transition ${getSeatTileClasses(
+                          className={`relative flex shrink-0 flex-col items-center justify-between rounded-lg border px-1 py-1 text-center transition ${getSeatTileClasses(
                             seat,
                             inspected,
                             inGroup,
@@ -375,7 +458,9 @@ export function SeatHeatmap({
                           <div className="flex w-full items-center justify-between gap-0.5">
                             <span
                               className={`font-mono font-bold leading-none ${
-                                compactMode ? "text-[8px]" : "text-[9.5px]"
+                                compactMode && zoomScale <= 1
+                                  ? "text-[8px]"
+                                  : "text-[9.5px]"
                               }`}
                             >
                               {seat.seat_label}
@@ -390,27 +475,32 @@ export function SeatHeatmap({
                               {seat.is_companion_seat && (
                                 <CompanionIcon className="h-2.5 w-2.5 text-sky-300" />
                               )}
-                              {seat.is_recliner && seat.eligible && !compactMode && (
-                                <ReclinerIcon className="h-2.5 w-2.5 text-purple-300" />
-                              )}
+                              {seat.is_recliner &&
+                                seat.eligible &&
+                                (!compactMode || zoomScale > 1.05) && (
+                                  <ReclinerIcon className="h-2.5 w-2.5 text-purple-300" />
+                                )}
                             </span>
                           </div>
 
                           <div className="flex w-full items-end justify-between">
                             <span className="flex items-center gap-0.5">
-                              {seat.has_glare_risk && !compactMode && (
-                                <GlareIcon className="h-2.5 w-2.5 text-amber-300" />
-                              )}
+                              {seat.has_glare_risk &&
+                                (!compactMode || zoomScale > 1.05) && (
+                                  <GlareIcon className="h-2.5 w-2.5 text-amber-300" />
+                                )}
                               {seat.is_aisle &&
                                 !seat.is_wheelchair_bay &&
                                 !seat.is_companion_seat &&
-                                !compactMode && (
+                                (!compactMode || zoomScale > 1.05) && (
                                   <AisleIcon className="h-2.5 w-2.5 opacity-75" />
                                 )}
                             </span>
                             <span
                               className={`font-mono font-semibold leading-none ${
-                                compactMode ? "text-[9.5px]" : "text-[11px]"
+                                compactMode && zoomScale <= 1
+                                  ? "text-[9.5px]"
+                                  : "text-[11px]"
                               }`}
                             >
                               {metricValue}

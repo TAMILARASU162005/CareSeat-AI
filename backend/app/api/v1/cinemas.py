@@ -12,14 +12,25 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import get_db
+from app.services.cache import (
+    cinema_schedule_cache,
+    cinema_screens_cache,
+    cinemas_cache,
+    invalidate_cinema_caches,
+    movie_showtimes_cache,
+)
 from app.services.geometry_builder import FT_TO_M, build_auditorium_seats
 from app.services.seed_coimbatore import (
     CINEMA_META_BY_NAME,
     COIMBATORE_CINEMAS,
     DEMO_ACCESSIBILITY_NOTE,
     IST_TZ,
+    assign_movies_to_theatre_screens,
+    build_bookmyshow_movie_url,
     build_bookmyshow_venue_url,
     build_demo_slots_for_screen,
+    clean_bms_movie_slug,
+    pick_deterministic_screens_for_movie,
     seed_coimbatore_data,
 )
 
@@ -41,6 +52,7 @@ class CinemaAccessibilityOut(BaseModel):
 class CinemaScreenOut(BaseModel):
     id: UUID | str
     venue_id: UUID | str
+    screen_number: int
     name: str
     capacity: int
     capacity_verified: bool
@@ -77,6 +89,7 @@ class CinemaScreensResponse(BaseModel):
     venue_name: str
     area: str
     address: str
+    total_screens: int
     bms_venue_code: str | None = None
     bms_venue_url: str
     accessibility: CinemaAccessibilityOut
@@ -86,6 +99,7 @@ class CinemaScreensResponse(BaseModel):
 class ShowtimeSlotOut(BaseModel):
     id: UUID | str | None = None
     auditorium_id: UUID | str
+    screen_number: int
     screen_name: str
     audio_system: str
     projection_type: str
@@ -101,6 +115,8 @@ class ShowtimeSlotOut(BaseModel):
     format: str
     cc_enabled: bool
     ad_enabled: bool
+    bms_showtime_url: str | None = None
+    bms_movie_url: str | None = None
     is_demo: bool = True
 
 
@@ -110,6 +126,8 @@ class CinemaShowtimesOut(BaseModel):
     name: str
     area: str
     address: str
+    total_screens: int
+    mapped_screen_numbers: list[int]
     bms_venue_code: str | None = None
     bms_venue_url: str
     projection_type: str
@@ -126,10 +144,70 @@ class DateOptionOut(BaseModel):
 class MovieShowtimesResponse(BaseModel):
     movie_id: UUID | str
     movie_title: str
+    bms_movie_url: str
     date: str
     available_dates: list[DateOptionOut]
     is_demo: bool = True
     cinemas: list[CinemaShowtimesOut]
+
+
+class CinemaMovieSummaryOut(BaseModel):
+    movie_id: UUID | str
+    title: str
+    slug: str
+    language: str
+    duration_min: int
+    poster_url: str | None = None
+    bms_movie_code: str | None = None
+    bms_movie_url: str
+    formats: list[str]
+    screen_numbers: list[int]
+    screen_names: list[str]
+    showtime_count: int
+
+
+class ScreenScheduleMovieOut(BaseModel):
+    movie_id: UUID | str
+    title: str
+    slug: str
+    language: str
+    duration_min: int
+    poster_url: str | None = None
+    bms_movie_code: str | None = None
+    bms_movie_url: str
+    showtimes: list[ShowtimeSlotOut]
+
+
+class ScreenScheduleOut(BaseModel):
+    screen_number: int
+    auditorium_id: UUID | str
+    screen_name: str
+    capacity: int
+    capacity_verified: bool
+    screen_width_ft: float
+    screen_height_ft: float
+    audio_system: str
+    projection_type: str
+    projection_label: str
+    default_format: str
+    has_recliners: bool
+    layout_source: Literal["exact_verified", "estimated_from_specs"]
+    movies: list[ScreenScheduleMovieOut]
+
+
+class CinemaScheduleResponse(BaseModel):
+    venue_id: UUID | str
+    venue_name: str
+    area: str
+    address: str
+    total_screens: int
+    bms_venue_code: str | None = None
+    bms_venue_url: str
+    date: str
+    available_dates: list[DateOptionOut]
+    accessibility: CinemaAccessibilityOut
+    movies_playing: list[CinemaMovieSummaryOut]
+    screens: list[ScreenScheduleOut]
 
 
 class LayoutRowIn(BaseModel):
@@ -186,12 +264,28 @@ def _parse_date_or_422(raw_date: str | None) -> date:
         ) from exc
 
 
-def _screen_meta_lookup(venue_name: str, screen_name: str) -> dict[str, Any]:
+def _build_available_dates() -> list[DateOptionOut]:
+    today_ist = datetime.now(IST_TZ).date()
+    day_names = ["Today", "Tomorrow"]
+    available_dates: list[DateOptionOut] = []
+    for offset in range(3):
+        dt = today_ist + timedelta(days=offset)
+        prefix = day_names[offset] if offset < len(day_names) else dt.strftime("%a")
+        available_dates.append(
+            DateOptionOut(
+                date=dt.isoformat(),
+                label=f"{prefix} · {dt.strftime('%d %b')}",
+            )
+        )
+    return available_dates
+
+
+def _screen_meta_lookup(venue_name: str, screen_name: str) -> tuple[int | None, dict[str, Any]]:
     meta = CINEMA_META_BY_NAME.get(venue_name, {})
-    for scr in meta.get("screens", []):
+    for idx, scr in enumerate(meta.get("screens", []), start=1):
         if scr["name"].strip().lower() == screen_name.strip().lower():
-            return scr
-    return {}
+            return idx, scr
+    return None, {}
 
 
 def _build_accessibility_out(row: dict[str, Any]) -> CinemaAccessibilityOut:
@@ -213,7 +307,8 @@ def _build_screen_out(
     show_date: str | None = None,
 ) -> CinemaScreenOut:
     scr_name = aud_row.get("auditorium_name") or aud_row.get("name") or "Main Screen"
-    seed_scr = _screen_meta_lookup(venue_name, scr_name)
+    seed_idx, seed_scr = _screen_meta_lookup(venue_name, scr_name)
+    screen_number = int(aud_row.get("screen_number") or seed_idx or 1)
     width_m = float(
         aud_row.get("screen_width_m") or seed_scr.get("screen_width_m") or 14.5
     )
@@ -258,6 +353,7 @@ def _build_screen_out(
     return CinemaScreenOut(
         id=aud_row["auditorium_id"],
         venue_id=aud_row["venue_id"],
+        screen_number=screen_number,
         name=scr_name,
         capacity=capacity,
         capacity_verified=capacity_verified,
@@ -284,10 +380,19 @@ def _sort_venue_screens(
             CINEMA_META_BY_NAME.get(venue_name, {}).get("screens", [])
         )
     }
-    return sorted(
+    ordered = sorted(
         screens,
-        key=lambda s: (seed_order.get(s.name.strip().lower(), 999), s.name),
+        key=lambda s: (
+            s.screen_number,
+            seed_order.get(s.name.strip().lower(), 999),
+            s.name,
+        ),
     )
+    # Guarantee contiguous 1..N numbering even for custom/extra screens
+    return [
+        scr.model_copy(update={"screen_number": idx})
+        for idx, scr in enumerate(ordered, start=1)
+    ]
 
 
 async def _ensure_coimbatore_venues_and_screens(
@@ -305,9 +410,9 @@ async def _ensure_coimbatore_venues_and_screens(
             v.has_accessible_restroom,
             v.cc_hardware_type,
             v.has_ad_headphones,
-            v.data_source,
             a.id AS auditorium_id,
             a.name AS auditorium_name,
+            a.screen_number,
             a.screen_width_m,
             a.screen_height_m,
             a.projection_type,
@@ -320,15 +425,18 @@ async def _ensure_coimbatore_venues_and_screens(
         FROM venues v
         LEFT JOIN auditoriums a ON a.venue_id = v.id
         WHERE v.city_code = 'COIMBATORE'
-        ORDER BY v.name ASC, a.name ASC
+        ORDER BY v.name ASC, a.screen_number ASC NULLS LAST, a.name ASC
         """
     )
     rows = [dict(r) for r in (await db.execute(query)).mappings().all()]
 
     distinct_auds = {r["auditorium_id"] for r in rows if r.get("auditorium_id")}
-    missing_specs = any(r.get("capacity") is None for r in rows)
+    missing_specs = any(
+        r.get("capacity") is None or r.get("screen_number") is None for r in rows
+    )
     if len(distinct_auds) < TOTAL_EXPECTED_SCREENS or missing_specs:
-        await seed_coimbatore_data(db, seed_showtimes=False)
+        await seed_coimbatore_data(db, seed_showtimes=True)
+        invalidate_cinema_caches()
         rows = [dict(r) for r in (await db.execute(query)).mappings().all()]
 
     venues_by_name: dict[str, dict[str, Any]] = {}
@@ -379,35 +487,13 @@ def _build_venue_out(
     )
 
 
-@router.get("/cinemas", response_model=list[CinemaOut])
-async def list_cinemas(
-    city: str = Query(default="Coimbatore"),
-    db: AsyncSession = Depends(get_db),
-) -> list[CinemaOut]:
-    """Return Coimbatore cinemas with per-theatre real screens and verified BookMyShow URLs."""
-    normalized = city.strip().lower()
-    if normalized not in ("coimbatore", "cbe"):
-        return []
-
-    venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
-    return [
-        _build_venue_out(venue, screens_by_venue_id.get(venue["venue_id"], []))
-        for venue in venues
-    ]
-
-
-@router.get("/cinemas/{venue_id}/screens", response_model=CinemaScreensResponse)
-async def get_cinema_screens(
-    venue_id: str,
-    db: AsyncSession = Depends(get_db),
-) -> CinemaScreensResponse:
-    """Return screens belonging ONLY to the requested Coimbatore cinema (by UUID, code, or slug)."""
-    venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
-    lookup = venue_id.strip()
+def _match_venue_by_lookup(
+    venues: list[dict[str, Any]], lookup_raw: str
+) -> dict[str, Any] | None:
+    lookup = lookup_raw.strip()
     lookup_lower = lookup.lower()
     lookup_slug = _slugify(lookup)
 
-    matched_venue: dict[str, Any] | None = None
     try:
         parsed_uuid = UUID(lookup)
     except ValueError:
@@ -415,8 +501,7 @@ async def get_cinema_screens(
 
     for venue in venues:
         if parsed_uuid is not None and venue["venue_id"] == parsed_uuid:
-            matched_venue = venue
-            break
+            return venue
         v_name = venue["venue_name"]
         bms_code = (venue.get("bms_venue_code") or "").strip().lower()
         if (
@@ -424,9 +509,48 @@ async def get_cinema_screens(
             or _slugify(v_name) == lookup_slug
             or (bms_code and bms_code == lookup_lower)
         ):
-            matched_venue = venue
-            break
+            return venue
+    return None
 
+
+@router.get("/cinemas", response_model=list[CinemaOut])
+async def list_cinemas(
+    city: str = Query(default="Coimbatore"),
+    db: AsyncSession = Depends(get_db),
+) -> list[CinemaOut]:
+    """Return Coimbatore cinemas with per-theatre real numbered screens (TTL cached)."""
+    normalized = city.strip().lower()
+    if normalized not in ("coimbatore", "cbe"):
+        return []
+
+    cached = await cinemas_cache.get("coimbatore")
+    if cached is not None:
+        return [CinemaOut(**item) for item in cached]
+
+    venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
+    cinemas = [
+        _build_venue_out(venue, screens_by_venue_id.get(venue["venue_id"], []))
+        for venue in venues
+    ]
+    await cinemas_cache.set(
+        "coimbatore", [c.model_dump(mode="json") for c in cinemas]
+    )
+    return cinemas
+
+
+@router.get("/cinemas/{venue_id}/screens", response_model=CinemaScreensResponse)
+async def get_cinema_screens(
+    venue_id: str,
+    db: AsyncSession = Depends(get_db),
+) -> CinemaScreensResponse:
+    """Return screens belonging ONLY to the requested Coimbatore cinema (TTL cached)."""
+    cache_key = _slugify(venue_id)
+    cached = await cinema_screens_cache.get(cache_key)
+    if cached is not None:
+        return CinemaScreensResponse(**cached)
+
+    venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
+    matched_venue = _match_venue_by_lookup(venues, venue_id)
     if matched_venue is None:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -440,16 +564,335 @@ async def get_cinema_screens(
         v_name,
         [_build_screen_out(venue_name=v_name, aud_row=r) for r in aud_rows],
     )
-    return CinemaScreensResponse(
+    response = CinemaScreensResponse(
         venue_id=matched_venue["venue_id"],
         venue_name=v_name,
         area=meta.get("area", "Coimbatore"),
         address=meta.get("address", "Coimbatore, Tamil Nadu"),
+        total_screens=len(screens),
         bms_venue_code=matched_venue.get("bms_venue_code") or meta.get("bms_venue_code"),
         bms_venue_url=build_bookmyshow_venue_url(v_name),
         accessibility=_build_accessibility_out(matched_venue),
         screens=screens,
     )
+    await cinema_screens_cache.set(cache_key, response.model_dump(mode="json"))
+    await cinema_screens_cache.set(
+        str(matched_venue["venue_id"]), response.model_dump(mode="json")
+    )
+    return response
+
+
+@router.get("/cinemas/{venue_id}/schedule", response_model=CinemaScheduleResponse)
+async def get_cinema_schedule(
+    venue_id: str,
+    date_param: str | None = Query(default=None, alias="date"),
+    db: AsyncSession = Depends(get_db),
+) -> CinemaScheduleResponse:
+    """Return full Screen 1..N schedule & movie-to-screen mapping for one Coimbatore theatre."""
+    target_date = _parse_date_or_422(date_param)
+    target_date_str = target_date.isoformat()
+    cache_key = f"{_slugify(venue_id)}:{target_date_str}"
+
+    cached = await cinema_schedule_cache.get(cache_key)
+    if cached is not None:
+        return CinemaScheduleResponse(**cached)
+
+    venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
+    matched_venue = _match_venue_by_lookup(venues, venue_id)
+    if matched_venue is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Cinema '{venue_id}' not found",
+        )
+
+    v_id = matched_venue["venue_id"]
+    v_name = matched_venue["venue_name"]
+    meta = CINEMA_META_BY_NAME.get(v_name, {})
+    screens = _sort_venue_screens(
+        v_name,
+        [
+            _build_screen_out(venue_name=v_name, aud_row=r, show_date=target_date_str)
+            for r in screens_by_venue_id.get(v_id, [])
+        ],
+    )
+    screen_by_id = {str(s.id): s for s in screens}
+
+    # Fetch explicit showtimes for this cinema on target_date (minimal column projection)
+    db_rows = (
+        await db.execute(
+            text(
+                """
+                SELECT
+                    s.id AS showtime_id,
+                    s.auditorium_id,
+                    s.start_time,
+                    s.format,
+                    s.cc_enabled,
+                    s.ad_enabled,
+                    s.bms_showtime_url,
+                    m.id AS movie_id,
+                    m.title,
+                    m.slug,
+                    m.bms_slug,
+                    m.language,
+                    m.duration_min,
+                    m.poster_url,
+                    m.bms_movie_code,
+                    m.bms_event_url
+                FROM showtimes s
+                JOIN auditoriums a ON a.id = s.auditorium_id
+                JOIN movies m ON m.id = s.movie_id
+                WHERE a.venue_id = :venue_id
+                  AND s.is_active = TRUE
+                  AND m.is_active = TRUE
+                  AND (s.start_time AT TIME ZONE 'Asia/Kolkata')::date = :target_date
+                ORDER BY a.screen_number ASC NULLS LAST, s.start_time ASC
+                """
+            ),
+            {"venue_id": v_id, "target_date": target_date},
+        )
+    ).mappings().all()
+
+    # Map screen_id -> movie_id -> (movie_meta, slots)
+    by_screen_movies: dict[str, dict[str, dict[str, Any]]] = {
+        str(scr.id): {} for scr in screens
+    }
+
+    if db_rows:
+        for row in db_rows:
+            aud_id_str = str(row["auditorium_id"])
+            scr = screen_by_id.get(aud_id_str)
+            if scr is None:
+                continue
+            m_id_str = str(row["movie_id"])
+            bms_movie_url, _ = build_bookmyshow_movie_url(
+                movie_title=row["title"],
+                slug=row["slug"],
+                bms_slug=row["bms_slug"],
+                bms_movie_code=row["bms_movie_code"],
+                bms_event_url=row["bms_event_url"],
+                bms_showtime_url=row["bms_showtime_url"],
+                show_date=target_date_str,
+                venue_name=v_name,
+            )
+            movie_bucket = by_screen_movies[aud_id_str].setdefault(
+                m_id_str,
+                {
+                    "movie_id": row["movie_id"],
+                    "title": row["title"],
+                    "slug": row["slug"],
+                    "language": row["language"],
+                    "duration_min": int(row["duration_min"]),
+                    "poster_url": row["poster_url"],
+                    "bms_movie_code": row["bms_movie_code"],
+                    "bms_movie_url": bms_movie_url,
+                    "showtimes": [],
+                },
+            )
+            local_dt = row["start_time"].astimezone(IST_TZ)
+            movie_bucket["showtimes"].append(
+                ShowtimeSlotOut(
+                    id=row["showtime_id"],
+                    auditorium_id=scr.id,
+                    screen_number=scr.screen_number,
+                    screen_name=scr.name,
+                    audio_system=scr.audio_system,
+                    projection_type=scr.projection_type,
+                    projection_label=scr.projection_label,
+                    capacity=scr.capacity,
+                    capacity_verified=scr.capacity_verified,
+                    screen_width_ft=scr.screen_width_ft,
+                    screen_height_ft=scr.screen_height_ft,
+                    has_recliners=scr.has_recliners,
+                    layout_source=scr.layout_source,
+                    start_time=local_dt.isoformat(),
+                    show_time_label=local_dt.strftime("%I:%M %p").lstrip("0"),
+                    format=row["format"],
+                    cc_enabled=bool(row["cc_enabled"]),
+                    ad_enabled=bool(row["ad_enabled"]),
+                    bms_showtime_url=bms_movie_url,
+                    bms_movie_url=bms_movie_url,
+                    is_demo=True,
+                )
+            )
+    else:
+        # Fallback if selected future date wasn't seeded yet: map active movies to screens
+        active_movies = [
+            dict(r)
+            for r in (
+                await db.execute(
+                    text(
+                        """
+                        SELECT id, title, slug, bms_slug, language, duration_min, poster_url, bms_movie_code, bms_event_url
+                        FROM movies
+                        WHERE is_active = TRUE
+                        ORDER BY release_date DESC NULLS LAST, title ASC
+                        LIMIT 10
+                        """
+                    )
+                )
+            )
+            .mappings()
+            .all()
+        ]
+        screen_dicts = [
+            {"name": scr.name, "format": scr.default_format, "screen_number": scr.screen_number}
+            for scr in screens
+        ]
+        screen_movie_map = assign_movies_to_theatre_screens(
+            movies=active_movies,
+            venue_name=v_name,
+            screens=screen_dicts,
+        )
+        for s_idx, scr in enumerate(screens):
+            aud_id_str = str(scr.id)
+            for movie in screen_movie_map.get(s_idx, []):
+                m_id_str = str(movie["id"])
+                bms_movie_url, _ = build_bookmyshow_movie_url(
+                    movie_title=movie["title"],
+                    slug=movie["slug"],
+                    bms_slug=movie.get("bms_slug"),
+                    bms_movie_code=movie.get("bms_movie_code"),
+                    bms_event_url=movie.get("bms_event_url"),
+                    show_date=target_date_str,
+                    venue_name=v_name,
+                )
+                slots = [
+                    ShowtimeSlotOut(
+                        id=None,
+                        auditorium_id=scr.id,
+                        screen_number=scr.screen_number,
+                        screen_name=scr.name,
+                        audio_system=scr.audio_system,
+                        projection_type=scr.projection_type,
+                        projection_label=scr.projection_label,
+                        capacity=scr.capacity,
+                        capacity_verified=scr.capacity_verified,
+                        screen_width_ft=scr.screen_width_ft,
+                        screen_height_ft=scr.screen_height_ft,
+                        has_recliners=scr.has_recliners,
+                        layout_source=scr.layout_source,
+                        start_time=slot["start_time"].isoformat(),
+                        show_time_label=slot["show_time_label"],
+                        format=slot["format"],
+                        cc_enabled=slot["cc_enabled"],
+                        ad_enabled=slot["ad_enabled"],
+                        bms_showtime_url=bms_movie_url,
+                        bms_movie_url=bms_movie_url,
+                        is_demo=True,
+                    )
+                    for slot in build_demo_slots_for_screen(
+                        movie_id=movie["id"],
+                        venue_name=v_name,
+                        screen={"name": scr.name, "format": scr.default_format},
+                        target_date=target_date,
+                    )
+                ]
+                by_screen_movies[aud_id_str][m_id_str] = {
+                    "movie_id": movie["id"],
+                    "title": movie["title"],
+                    "slug": movie["slug"],
+                    "language": movie["language"],
+                    "duration_min": int(movie["duration_min"]),
+                    "poster_url": movie["poster_url"],
+                    "bms_movie_code": movie.get("bms_movie_code"),
+                    "bms_movie_url": bms_movie_url,
+                    "showtimes": slots,
+                }
+
+    screen_schedules: list[ScreenScheduleOut] = []
+    movies_summary_map: dict[str, dict[str, Any]] = {}
+
+    for scr in screens:
+        movie_buckets = list(by_screen_movies[str(scr.id)].values())
+        screen_movies_out: list[ScreenScheduleMovieOut] = []
+        for mb in movie_buckets:
+            m_id_str = str(mb["movie_id"])
+            screen_movies_out.append(ScreenScheduleMovieOut(**mb))
+
+            summary = movies_summary_map.setdefault(
+                m_id_str,
+                {
+                    "movie_id": mb["movie_id"],
+                    "title": mb["title"],
+                    "slug": mb["slug"],
+                    "language": mb["language"],
+                    "duration_min": mb["duration_min"],
+                    "poster_url": mb["poster_url"],
+                    "bms_movie_code": mb["bms_movie_code"],
+                    "bms_movie_url": mb["bms_movie_url"],
+                    "formats": set(),
+                    "screen_numbers": [],
+                    "screen_names": [],
+                    "showtime_count": 0,
+                },
+            )
+            if scr.screen_number not in summary["screen_numbers"]:
+                summary["screen_numbers"].append(scr.screen_number)
+                summary["screen_names"].append(scr.name)
+            for slot in mb["showtimes"]:
+                summary["formats"].add(slot.format)
+            summary["showtime_count"] += len(mb["showtimes"])
+
+        screen_schedules.append(
+            ScreenScheduleOut(
+                screen_number=scr.screen_number,
+                auditorium_id=scr.id,
+                screen_name=scr.name,
+                capacity=scr.capacity,
+                capacity_verified=scr.capacity_verified,
+                screen_width_ft=scr.screen_width_ft,
+                screen_height_ft=scr.screen_height_ft,
+                audio_system=scr.audio_system,
+                projection_type=scr.projection_type,
+                projection_label=scr.projection_label,
+                default_format=scr.default_format,
+                has_recliners=scr.has_recliners,
+                layout_source=scr.layout_source,
+                movies=screen_movies_out,
+            )
+        )
+
+    movies_playing = [
+        CinemaMovieSummaryOut(
+            movie_id=item["movie_id"],
+            title=item["title"],
+            slug=item["slug"],
+            language=item["language"],
+            duration_min=item["duration_min"],
+            poster_url=item["poster_url"],
+            bms_movie_code=item["bms_movie_code"],
+            bms_movie_url=item["bms_movie_url"],
+            formats=sorted(item["formats"]),
+            screen_numbers=sorted(item["screen_numbers"]),
+            screen_names=item["screen_names"],
+            showtime_count=item["showtime_count"],
+        )
+        for item in sorted(
+            movies_summary_map.values(),
+            key=lambda m: (-m["showtime_count"], m["title"]),
+        )
+    ]
+
+    response = CinemaScheduleResponse(
+        venue_id=v_id,
+        venue_name=v_name,
+        area=meta.get("area", "Coimbatore"),
+        address=meta.get("address", "Coimbatore, Tamil Nadu"),
+        total_screens=len(screens),
+        bms_venue_code=matched_venue.get("bms_venue_code") or meta.get("bms_venue_code"),
+        bms_venue_url=build_bookmyshow_venue_url(v_name, target_date_str),
+        date=target_date_str,
+        available_dates=_build_available_dates(),
+        accessibility=_build_accessibility_out(matched_venue),
+        movies_playing=movies_playing,
+        screens=screen_schedules,
+    )
+    await cinema_schedule_cache.set(cache_key, response.model_dump(mode="json"))
+    await cinema_schedule_cache.set(
+        f"{v_id}:{target_date_str}", response.model_dump(mode="json")
+    )
+    return response
 
 
 @router.get("/movies/{movie_id}/showtimes", response_model=MovieShowtimesResponse)
@@ -458,14 +901,25 @@ async def get_movie_showtimes(
     date_param: str | None = Query(default=None, alias="date"),
     db: AsyncSession = Depends(get_db),
 ) -> MovieShowtimesResponse:
-    """Return screen-specific showtimes (no pricing) grouped by Coimbatore cinema."""
+    """Return exact mapped screen showtimes and BookMyShow deep links per cinema (TTL cached)."""
     movie_uuid = _parse_uuid_or_422(movie_id, "movie_id")
     target_date = _parse_date_or_422(date_param)
     target_date_str = target_date.isoformat()
+    cache_key = f"{movie_uuid}:{target_date_str}"
+
+    cached = await movie_showtimes_cache.get(cache_key)
+    if cached is not None:
+        return MovieShowtimesResponse(**cached)
 
     movie_row = (
         await db.execute(
-            text("SELECT id, title FROM movies WHERE id = :movie_id"),
+            text(
+                """
+                SELECT id, title, slug, bms_slug, bms_movie_code, bms_event_url
+                FROM movies
+                WHERE id = :movie_id
+                """
+            ),
             {"movie_id": movie_uuid},
         )
     ).mappings().first()
@@ -474,6 +928,15 @@ async def get_movie_showtimes(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Movie '{movie_uuid}' not found",
         )
+
+    bms_movie_url, _ = build_bookmyshow_movie_url(
+        movie_title=movie_row["title"],
+        slug=movie_row["slug"],
+        bms_slug=movie_row["bms_slug"],
+        bms_movie_code=movie_row["bms_movie_code"],
+        bms_event_url=movie_row["bms_event_url"],
+        show_date=target_date_str,
+    )
 
     venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
 
@@ -488,8 +951,10 @@ async def get_movie_showtimes(
                     s.format,
                     s.cc_enabled,
                     s.ad_enabled,
+                    s.bms_showtime_url,
                     a.venue_id,
                     a.name AS auditorium_name,
+                    a.screen_number,
                     a.screen_width_m,
                     a.screen_height_m,
                     a.projection_type,
@@ -506,7 +971,7 @@ async def get_movie_showtimes(
                   AND s.is_active = TRUE
                   AND v.city_code = 'COIMBATORE'
                   AND (s.start_time AT TIME ZONE 'Asia/Kolkata')::date = :target_date
-                ORDER BY s.start_time ASC, a.name ASC
+                ORDER BY a.screen_number ASC NULLS LAST, s.start_time ASC, a.name ASC
                 """
             ),
             {"movie_id": movie_uuid, "target_date": target_date},
@@ -523,10 +988,21 @@ async def get_movie_showtimes(
             venue_name=v_name, aud_row=row_dict, show_date=target_date_str
         )
         local_dt = row_dict["start_time"].astimezone(IST_TZ)
+        slot_bms_url, _ = build_bookmyshow_movie_url(
+            movie_title=movie_row["title"],
+            slug=movie_row["slug"],
+            bms_slug=movie_row["bms_slug"],
+            bms_movie_code=movie_row["bms_movie_code"],
+            bms_event_url=movie_row["bms_event_url"],
+            bms_showtime_url=row_dict.get("bms_showtime_url"),
+            show_date=target_date_str,
+            venue_name=v_name,
+        )
         showtimes_by_venue.setdefault(v_id, []).append(
             ShowtimeSlotOut(
                 id=row_dict["id"],
                 auditorium_id=scr_out.id,
+                screen_number=scr_out.screen_number,
                 screen_name=scr_out.name,
                 audio_system=scr_out.audio_system,
                 projection_type=scr_out.projection_type,
@@ -542,6 +1018,8 @@ async def get_movie_showtimes(
                 format=row_dict["format"],
                 cc_enabled=bool(row_dict["cc_enabled"]),
                 ad_enabled=bool(row_dict["ad_enabled"]),
+                bms_showtime_url=slot_bms_url,
+                bms_movie_url=bms_movie_url,
                 is_demo=True,
             )
         )
@@ -555,22 +1033,36 @@ async def get_movie_showtimes(
         slots = showtimes_by_venue.get(v_id)
 
         if not slots:
+            # Assign only 1-2 specific screens in this venue deterministically
+            # instead of flooding all screens with every fallback movie.
+            screen_lookup = {str(s.id): s for s in cinema_info.screens}
+            picked_dicts = pick_deterministic_screens_for_movie(
+                movie_id=movie_uuid,
+                venue_name=v_name,
+                screens=[
+                    {
+                        "id": str(s.id),
+                        "name": s.name,
+                        "format": s.default_format,
+                        "screen_number": s.screen_number,
+                    }
+                    for s in cinema_info.screens
+                ],
+            )
             slots = []
-            for scr in cinema_info.screens:
-                screen_dict = {
-                    "name": scr.name,
-                    "format": scr.default_format,
-                }
+            for p_scr in picked_dicts:
+                scr = screen_lookup[p_scr["id"]]
                 for slot in build_demo_slots_for_screen(
                     movie_id=movie_uuid,
                     venue_name=v_name,
-                    screen=screen_dict,
+                    screen={"name": scr.name, "format": scr.default_format},
                     target_date=target_date,
                 ):
                     slots.append(
                         ShowtimeSlotOut(
                             id=None,
                             auditorium_id=scr.id,
+                            screen_number=scr.screen_number,
                             screen_name=scr.name,
                             audio_system=scr.audio_system,
                             projection_type=scr.projection_type,
@@ -586,18 +1078,26 @@ async def get_movie_showtimes(
                             format=slot["format"],
                             cc_enabled=slot["cc_enabled"],
                             ad_enabled=slot["ad_enabled"],
+                            bms_showtime_url=bms_movie_url,
+                            bms_movie_url=bms_movie_url,
                             is_demo=True,
                         )
                     )
-            slots.sort(key=lambda s: (s.start_time, s.screen_name))
+            slots.sort(key=lambda s: (s.screen_number, s.start_time))
 
+        mapped_screen_numbers = sorted({s.screen_number for s in slots})
+        first_mapped_aud = slots[0].auditorium_id if slots else (
+            cinema_info.screens[0].id if cinema_info.screens else None
+        )
         cinemas_out.append(
             CinemaShowtimesOut(
                 venue_id=cinema_info.id,
-                auditorium_id=cinema_info.screens[0].id if cinema_info.screens else None,
+                auditorium_id=first_mapped_aud,
                 name=cinema_info.name,
                 area=cinema_info.area,
                 address=cinema_info.address,
+                total_screens=len(cinema_info.screens),
+                mapped_screen_numbers=mapped_screen_numbers,
                 bms_venue_code=cinema_info.bms_venue_code,
                 bms_venue_url=cinema_info.bms_venue_url,
                 projection_type=cinema_info.projection_type,
@@ -607,27 +1107,17 @@ async def get_movie_showtimes(
             )
         )
 
-    today_ist = datetime.now(IST_TZ).date()
-    day_names = ["Today", "Tomorrow"]
-    available_dates: list[DateOptionOut] = []
-    for offset in range(3):
-        dt = today_ist + timedelta(days=offset)
-        prefix = day_names[offset] if offset < len(day_names) else dt.strftime("%a")
-        available_dates.append(
-            DateOptionOut(
-                date=dt.isoformat(),
-                label=f"{prefix} · {dt.strftime('%d %b')}",
-            )
-        )
-
-    return MovieShowtimesResponse(
+    response = MovieShowtimesResponse(
         movie_id=movie_row["id"],
         movie_title=movie_row["title"],
+        bms_movie_url=bms_movie_url,
         date=target_date_str,
-        available_dates=available_dates,
+        available_dates=_build_available_dates(),
         is_demo=True,
         cinemas=cinemas_out,
     )
+    await movie_showtimes_cache.set(cache_key, response.model_dump(mode="json"))
+    return response
 
 
 @router.post(
@@ -664,7 +1154,28 @@ async def update_auditorium_exact_layout(
             text(
                 """
                 SELECT
-                    a.*,
+                    a.id,
+                    a.venue_id,
+                    a.name,
+                    a.screen_number,
+                    a.screen_width_m,
+                    a.screen_height_m,
+                    a.screen_bottom_elev_m,
+                    a.row_a_dist_m,
+                    a.row_pitch_m,
+                    a.riser_height_m,
+                    a.seat_width_m,
+                    a.total_rows,
+                    a.seats_per_row,
+                    a.level_entry_row_label,
+                    a.projection_type,
+                    a.projection_label,
+                    a.audio_system,
+                    a.capacity,
+                    a.capacity_verified,
+                    a.has_recliners,
+                    a.layout_source,
+                    a.layout_json,
                     v.name AS venue_name
                 FROM auditoriums a
                 JOIN venues v ON v.id = a.venue_id
@@ -782,11 +1293,13 @@ async def update_auditorium_exact_layout(
         },
     )
     await db.commit()
+    invalidate_cinema_caches()
 
     refreshed_row = {
         "auditorium_id": aud_uuid,
         "venue_id": aud_row["venue_id"],
         "auditorium_name": aud_row["name"],
+        "screen_number": aud_row.get("screen_number"),
         "screen_width_m": updated_cfg["screen_width_m"],
         "screen_height_m": updated_cfg["screen_height_m"],
         "projection_type": aud_row["projection_type"],
