@@ -28,6 +28,13 @@ export const UI_COPY: Record<
     back: string;
     step1Title: string;
     step1Desc: string;
+    nowShowingTab: string;
+    upcomingTab: string;
+    upcomingBadge: string;
+    upcomingDesc: string;
+    upcomingEmpty: string;
+    upcomingPreviewCta: string;
+    upcomingCheckBmsCta: string;
     allLanguages: string;
     noMoviesEmpty: string;
     step2Title: string;
@@ -112,7 +119,14 @@ export const UI_COPY: Record<
     steps: ["Movie", "Theatre", "Show Timings", "Seat Preview"],
     back: "Back",
     step1Title: "1. Choose a Movie",
-    step1Desc: "Pick a film playing in Coimbatore to see running theatres.",
+    step1Desc: "Pick a film playing in Coimbatore or browse upcoming TMDB India releases.",
+    nowShowingTab: "Now Showing",
+    upcomingTab: "Upcoming Movies",
+    upcomingBadge: "TMDB IN · Cached",
+    upcomingDesc: "Upcoming Tamil, English & Indian regional releases fetched directly from TMDB.",
+    upcomingEmpty: "No upcoming movies match your current filter or TMDB is temporarily unreachable.",
+    upcomingPreviewCta: "Preview Comfort Seats",
+    upcomingCheckBmsCta: "Check Movie on BookMyShow ↗",
     allLanguages: "All Languages",
     noMoviesEmpty: "No movies found for the selected language filter.",
     step2Title: "2. Running Coimbatore Theatres",
@@ -196,7 +210,14 @@ export const UI_COPY: Record<
     steps: ["திரைப்படம்", "திரையரங்கம்", "காட்சி நேரங்கள்", "இருக்கை முன்னோட்டம்"],
     back: "பின் செல்",
     step1Title: "1. திரைப்படத்தைத் தேர்ந்தெடுக்கவும்",
-    step1Desc: "படம் ஓடும் கோவை திரையரங்குகளைப் பார்க்க படத்தைத் தொடவும்.",
+    step1Desc: "இப்போது ஓடும் படங்கள் அல்லது வரவிருக்கும் TMDB படங்களைப் பாருங்கள்.",
+    nowShowingTab: "இப்போது ஓடும் படங்கள்",
+    upcomingTab: "வரவிருக்கும் படங்கள்",
+    upcomingBadge: "TMDB IN · வேக சேமிப்பு",
+    upcomingDesc: "TMDB-லிருந்து நேரடியாகப் பெறப்பட்ட தமிழ், ஆங்கிலம் மற்றும் இந்திய வரவிருக்கும் படங்கள்.",
+    upcomingEmpty: "வரவிருக்கும் படங்கள் இல்லை அல்லது TMDB தற்காலிகமாக இணைப்பில் இல்லை.",
+    upcomingPreviewCta: "இருக்கை சௌகரியம் பார்",
+    upcomingCheckBmsCta: "BookMyShow-ல் படம் பார் ↗",
     allLanguages: "அனைத்து மொழிகள்",
     noMoviesEmpty: "தேர்ந்தெடுத்த மொழியில் திரைப்படங்கள் இல்லை.",
     step2Title: "2. படம் ஓடும் கோவை திரையரங்குகள்",

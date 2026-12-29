@@ -26,6 +26,7 @@ from app.services.cache import (
     invalidate_movie_caches,
     movies_cache,
     profiles_cache,
+    upcoming_movies_cache,
 )
 from app.services.seed_coimbatore import (
     build_bookmyshow_movie_url,
@@ -33,8 +34,13 @@ from app.services.seed_coimbatore import (
     seed_coimbatore_data,
 )
 from app.services.sync_movies import (
+    REGIONAL_UPCOMING_LANGUAGES,
     DatabaseSyncError,
     TMDBSyncError,
+    _filter_and_sort_upcoming,
+    fetch_upcoming_movies_from_tmdb,
+    load_upcoming_movies_snapshot,
+    save_upcoming_movies_snapshot,
     sync_now_playing_movies,
 )
 
@@ -156,6 +162,28 @@ async def _run_auto_sync_cycle(is_startup: bool) -> None:
         invalidate_movie_caches()
         logger.info("Auto movie sync complete: %s", summary)
 
+        try:
+            upcoming_res = await fetch_upcoming_movies_from_tmdb(
+                language=None, regional_only=False
+            )
+            all_up = upcoming_res["all_records"]
+            await save_upcoming_movies_snapshot(session, all_up)
+            reg_up = _filter_and_sort_upcoming(all_up, language=None, regional_only=True)
+            reg_payload = UpcomingMoviesResponse(
+                region="IN",
+                languages_included=list(REGIONAL_UPCOMING_LANGUAGES),
+                dates_minimum=upcoming_res.get("dates_minimum"),
+                dates_maximum=upcoming_res.get("dates_maximum"),
+                cached=True,
+                cache_ttl_seconds=int(upcoming_movies_cache.ttl_seconds),
+                source="tmdb_memory_cache",
+                fetched_at=upcoming_res.get("fetched_at"),
+                movies=[UpcomingMovieOut(**m) for m in reg_up],
+            )
+            await upcoming_movies_cache.set("ALL:reg", reg_payload.model_dump(mode="json"))
+        except Exception as exc:
+            logger.warning("Pre-warming TMDB upcoming movies failed (%s)", exc.__class__.__name__)
+
 
 async def _auto_sync_movies_loop(
     startup_delay: float = AUTO_SYNC_STARTUP_DELAY_SECONDS,
@@ -260,11 +288,44 @@ class MovieOut(BaseModel):
     bms_movie_url: str | None = None
 
 
+class UpcomingMovieOut(BaseModel):
+    tmdb_id: int
+    title: str
+    slug: str
+    language: str
+    release_date: date | str | None = None
+    poster_url: str | None = None
+    backdrop_url: str | None = None
+    overview: str | None = None
+    genres: list[str] = []
+    duration_min: int | None = None
+    vote_average: float | None = None
+    popularity: float | None = None
+    bms_slug: str | None = None
+    bms_movie_url: str | None = None
+
+
+class UpcomingMoviesResponse(BaseModel):
+    region: str = "IN"
+    languages_included: list[str]
+    dates_minimum: str | None = None
+    dates_maximum: str | None = None
+    cached: bool
+    cache_ttl_seconds: int
+    source: str
+    fetched_at: str | None = None
+    error: str | None = None
+    movies: list[UpcomingMovieOut]
+
+
 class MovieBmsMappingIn(BaseModel):
     bms_movie_code: str | None = None
     bms_slug: str | None = None
     bms_movie_url: str | None = None
     bms_event_url: str | None = None
+    venue_id: str | None = None
+    venue_name: str | None = None
+    bms_showtime_url: str | None = None
 
 
 class SyncMoviesOut(BaseModel):
@@ -421,6 +482,122 @@ async def list_movies(
     return movies
 
 
+@app.get("/api/v1/movies/upcoming", response_model=UpcomingMoviesResponse)
+async def list_upcoming_movies(
+    language: str | None = Query(default=None),
+    regional_only: bool = Query(default=True),
+    force_refresh: bool = Query(default=False),
+    db: AsyncSession = Depends(get_db),
+) -> UpcomingMoviesResponse:
+    """Fetch India upcoming releases from TMDB `/movie/upcoming` with 1-6h in-memory TTL cache."""
+    lang_key = language.strip().lower() if language and language.strip() else "ALL"
+    scope_key = "reg" if regional_only else "all"
+    cache_key = f"{lang_key}:{scope_key}"
+    ttl_int = int(upcoming_movies_cache.ttl_seconds)
+
+    if not force_refresh:
+        cached_payload = await upcoming_movies_cache.get(cache_key)
+        if cached_payload is not None:
+            cached_payload["cached"] = True
+            if cached_payload.get("source") == "tmdb_live":
+                cached_payload["source"] = "tmdb_memory_cache"
+            return UpcomingMoviesResponse(**cached_payload)
+
+    try:
+        tmdb_result = await fetch_upcoming_movies_from_tmdb(
+            language=None,
+            regional_only=False,
+        )
+        all_records = tmdb_result["all_records"]
+        await save_upcoming_movies_snapshot(db, all_records)
+
+        filtered_requested = _filter_and_sort_upcoming(
+            all_records,
+            language=language,
+            regional_only=regional_only,
+        )
+        response = UpcomingMoviesResponse(
+            region="IN",
+            languages_included=(
+                list(REGIONAL_UPCOMING_LANGUAGES) if regional_only else ["all"]
+            ),
+            dates_minimum=tmdb_result.get("dates_minimum"),
+            dates_maximum=tmdb_result.get("dates_maximum"),
+            cached=False,
+            cache_ttl_seconds=ttl_int,
+            source="tmdb_live",
+            fetched_at=tmdb_result.get("fetched_at"),
+            movies=[UpcomingMovieOut(**item) for item in filtered_requested],
+        )
+
+        # Warm memory cache for both the requested filter and unfiltered regional set
+        mem_copy = response.model_dump(mode="json")
+        mem_copy["cached"] = True
+        mem_copy["source"] = "tmdb_memory_cache"
+        await upcoming_movies_cache.set(cache_key, mem_copy)
+
+        if cache_key != "ALL:reg":
+            reg_all = _filter_and_sort_upcoming(
+                all_records, language=None, regional_only=True
+            )
+            reg_copy = UpcomingMoviesResponse(
+                region="IN",
+                languages_included=list(REGIONAL_UPCOMING_LANGUAGES),
+                dates_minimum=tmdb_result.get("dates_minimum"),
+                dates_maximum=tmdb_result.get("dates_maximum"),
+                cached=True,
+                cache_ttl_seconds=ttl_int,
+                source="tmdb_memory_cache",
+                fetched_at=tmdb_result.get("fetched_at"),
+                movies=[UpcomingMovieOut(**item) for item in reg_all],
+            ).model_dump(mode="json")
+            await upcoming_movies_cache.set("ALL:reg", reg_copy)
+
+        return response
+    except Exception as exc:
+        logger.warning("TMDB upcoming fetch unavailable (%s: %s)", exc.__class__.__name__, exc)
+        snapshot = await load_upcoming_movies_snapshot(
+            db, language=language, regional_only=regional_only
+        )
+        if snapshot:
+            fetched_at_val = snapshot[0].get("fetched_at")
+            fetched_str = (
+                fetched_at_val.isoformat()
+                if hasattr(fetched_at_val, "isoformat")
+                else (str(fetched_at_val) if fetched_at_val else None)
+            )
+            snap_resp = UpcomingMoviesResponse(
+                region="IN",
+                languages_included=(
+                    list(REGIONAL_UPCOMING_LANGUAGES) if regional_only else ["all"]
+                ),
+                cached=True,
+                cache_ttl_seconds=ttl_int,
+                source="tmdb_db_cache",
+                fetched_at=fetched_str,
+                error=f"Live TMDB temporarily unreachable ({exc.__class__.__name__}); showing last cached TMDB releases.",
+                movies=[UpcomingMovieOut(**item) for item in snapshot],
+            )
+            await upcoming_movies_cache.set(
+                cache_key,
+                snap_resp.model_dump(mode="json"),
+                ttl_seconds=min(600.0, upcoming_movies_cache.ttl_seconds),
+            )
+            return snap_resp
+
+        return UpcomingMoviesResponse(
+            region="IN",
+            languages_included=(
+                list(REGIONAL_UPCOMING_LANGUAGES) if regional_only else ["all"]
+            ),
+            cached=False,
+            cache_ttl_seconds=ttl_int,
+            source="tmdb_unavailable",
+            error=f"TMDB upcoming movies could not be reached right now ({exc.__class__.__name__}).",
+            movies=[],
+        )
+
+
 @app.post("/api/v1/admin/sync-movies", response_model=SyncMoviesOut)
 async def admin_sync_movies(
     x_sync_secret: str | None = Header(default=None, alias="x-sync-secret"),
@@ -563,6 +740,103 @@ async def update_movie_bms_mapping(
         ),
         {"movie_id": movie_uuid, "bms_url": movie_bms_url},
     )
+
+    venue_showtime_url_clean = (
+        payload.bms_showtime_url.strip() if payload.bms_showtime_url else None
+    )
+    resolved_venue_id: UUID | None = None
+    resolved_venue_code: str | None = None
+    if payload.venue_id:
+        try:
+            v_uuid = UUID(payload.venue_id.strip())
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+                detail="Invalid venue_id UUID format",
+            ) from exc
+        v_row = (
+            await db.execute(
+                text("SELECT id, bms_venue_code FROM venues WHERE id = :vid"),
+                {"vid": v_uuid},
+            )
+        ).mappings().first()
+        if v_row:
+            resolved_venue_id = v_row["id"]
+            resolved_venue_code = v_row.get("bms_venue_code")
+    elif payload.venue_name and payload.venue_name.strip():
+        v_row = (
+            await db.execute(
+                text(
+                    """
+                    SELECT id, bms_venue_code
+                    FROM venues
+                    WHERE city_code = 'COIMBATORE'
+                      AND LOWER(name) = LOWER(:vname)
+                    ORDER BY (bms_venue_code IS NULL) ASC, id ASC
+                    LIMIT 1
+                    """
+                ),
+                {"vname": payload.venue_name.strip()},
+            )
+        ).mappings().first()
+        if v_row:
+            resolved_venue_id = v_row["id"]
+            resolved_venue_code = v_row.get("bms_venue_code")
+
+    if resolved_venue_id is not None and (venue_showtime_url_clean or movie_bms_url):
+        link_url = venue_showtime_url_clean or movie_bms_url
+        await db.execute(
+            text(
+                """
+                INSERT INTO movie_venue_bms_links (
+                    movie_id,
+                    venue_id,
+                    bms_showtime_url,
+                    bms_movie_code,
+                    bms_venue_code,
+                    updated_at
+                )
+                VALUES (
+                    :movie_id,
+                    :venue_id,
+                    :bms_showtime_url,
+                    :bms_movie_code,
+                    :bms_venue_code,
+                    now()
+                )
+                ON CONFLICT (movie_id, venue_id) DO UPDATE SET
+                    bms_showtime_url = EXCLUDED.bms_showtime_url,
+                    bms_movie_code = EXCLUDED.bms_movie_code,
+                    bms_venue_code = EXCLUDED.bms_venue_code,
+                    updated_at = now()
+                """
+            ),
+            {
+                "movie_id": movie_uuid,
+                "venue_id": resolved_venue_id,
+                "bms_showtime_url": link_url,
+                "bms_movie_code": code_clean,
+                "bms_venue_code": resolved_venue_code,
+            },
+        )
+        await db.execute(
+            text(
+                """
+                UPDATE showtimes s
+                SET bms_showtime_url = :link_url
+                FROM auditoriums a
+                WHERE s.auditorium_id = a.id
+                  AND s.movie_id = :movie_id
+                  AND a.venue_id = :venue_id
+                """
+            ),
+            {
+                "link_url": link_url,
+                "movie_id": movie_uuid,
+                "venue_id": resolved_venue_id,
+            },
+        )
+
     await db.commit()
     invalidate_movie_caches()
 
@@ -573,5 +847,7 @@ async def update_movie_bms_mapping(
         "bms_slug": clean_slug,
         "bms_event_url": event_url_clean,
         "bms_movie_url": movie_bms_url,
+        "venue_id": str(resolved_venue_id) if resolved_venue_id else None,
+        "bms_showtime_url": venue_showtime_url_clean,
         "deep_link_type": url_type,
     }

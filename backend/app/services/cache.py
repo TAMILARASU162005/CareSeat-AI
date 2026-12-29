@@ -14,6 +14,15 @@ def _default_ttl_seconds() -> float:
         return 600.0
 
 
+def _upcoming_ttl_seconds() -> float:
+    raw = os.getenv("UPCOMING_CACHE_TTL_SECONDS", "10800").strip()
+    try:
+        val = float(raw)
+        return max(3600.0, min(val, 21600.0))
+    except ValueError:
+        return 10800.0
+
+
 class InMemoryTTLCache:
     """Thread/async-safe bounded in-memory TTL cache returning defensive copies."""
 
@@ -58,6 +67,11 @@ class InMemoryTTLCache:
 
 profiles_cache = InMemoryTTLCache(name="profiles", ttl_seconds=600.0, max_entries=8)
 movies_cache = InMemoryTTLCache(name="movies", ttl_seconds=_default_ttl_seconds(), max_entries=32)
+upcoming_movies_cache = InMemoryTTLCache(
+    name="upcoming_movies",
+    ttl_seconds=_upcoming_ttl_seconds(),
+    max_entries=32,
+)
 cinemas_cache = InMemoryTTLCache(name="cinemas", ttl_seconds=600.0, max_entries=16)
 cinema_screens_cache = InMemoryTTLCache(name="cinema_screens", ttl_seconds=600.0, max_entries=64)
 cinema_schedule_cache = InMemoryTTLCache(name="cinema_schedule", ttl_seconds=_default_ttl_seconds(), max_entries=128)
@@ -66,8 +80,13 @@ movie_showtimes_cache = InMemoryTTLCache(name="movie_showtimes", ttl_seconds=_de
 
 def invalidate_movie_caches() -> None:
     movies_cache.clear()
+    upcoming_movies_cache.clear()
     movie_showtimes_cache.clear()
     cinema_schedule_cache.clear()
+
+
+def invalidate_upcoming_caches() -> None:
+    upcoming_movies_cache.clear()
 
 
 def invalidate_cinema_caches() -> None:
@@ -80,6 +99,7 @@ def invalidate_cinema_caches() -> None:
 def invalidate_all_caches() -> None:
     profiles_cache.clear()
     movies_cache.clear()
+    upcoming_movies_cache.clear()
     cinemas_cache.clear()
     cinema_screens_cache.clear()
     cinema_schedule_cache.clear()

@@ -19,7 +19,10 @@ import type {
   ScoreGroupResponse,
   ScoreSeatsRequest,
   ScoreSeatsResponse,
+  UpcomingMoviesResponse,
 } from "@/types/careseat";
+
+export const UPCOMING_CLIENT_CACHE_TTL_MS = 60 * 60 * 1000;
 
 export const API_BASE_URL = (
   process.env.NEXT_PUBLIC_API_BASE_URL || "http://127.0.0.1:8000"
@@ -79,6 +82,7 @@ async function requestJson<T>(
 export interface SWROptions<T> {
   signal?: AbortSignal;
   forceRefresh?: boolean;
+  ttlMs?: number;
   onRevalidated?: (fresh: T) => void;
 }
 
@@ -87,7 +91,7 @@ async function fetchWithSWR<T>(
   path: string,
   opts: SWROptions<T> = {}
 ): Promise<T> {
-  const { signal, forceRefresh = false, onRevalidated } = opts;
+  const { signal, forceRefresh = false, ttlMs, onRevalidated } = opts;
 
   if (!forceRefresh) {
     const snap = getCacheSnapshot<T>(cacheKey);
@@ -96,7 +100,7 @@ async function fetchWithSWR<T>(
         // Stale-while-revalidate: serve immediately and refresh quietly in background
         requestJson<T>(path, { signal })
           .then((fresh) => {
-            setCached(cacheKey, fresh);
+            setCached(cacheKey, fresh, ttlMs);
             if (onRevalidated && !signal?.aborted) {
               onRevalidated(fresh);
             }
@@ -110,7 +114,7 @@ async function fetchWithSWR<T>(
   }
 
   const fresh = await requestJson<T>(path, { signal });
-  setCached(cacheKey, fresh);
+  setCached(cacheKey, fresh, ttlMs);
   return fresh;
 }
 
@@ -133,6 +137,30 @@ export function fetchMovies(
   const qs =
     langKey !== "ALL" ? `?language=${encodeURIComponent(langKey)}` : "";
   return fetchWithSWR<Movie[]>(`movies:${langKey}`, `/api/v1/movies${qs}`, opts);
+}
+
+export function fetchUpcomingMovies(
+  language?: string,
+  opts: SWROptions<UpcomingMoviesResponse> = {}
+): Promise<UpcomingMoviesResponse> {
+  const langKey =
+    language && language !== "ALL" ? language.trim().toLowerCase() : "ALL";
+  const params = new URLSearchParams();
+  if (langKey !== "ALL") {
+    params.set("language", langKey);
+  }
+  if (opts.forceRefresh) {
+    params.set("force_refresh", "true");
+  }
+  const qs = params.toString() ? `?${params.toString()}` : "";
+  return fetchWithSWR<UpcomingMoviesResponse>(
+    `upcoming:${langKey}`,
+    `/api/v1/movies/upcoming${qs}`,
+    {
+      ...opts,
+      ttlMs: opts.ttlMs ?? UPCOMING_CLIENT_CACHE_TTL_MS,
+    }
+  );
 }
 
 export function fetchCinemas(

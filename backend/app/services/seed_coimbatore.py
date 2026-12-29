@@ -19,7 +19,6 @@ logger = logging.getLogger(__name__)
 IST_TZ = timezone(timedelta(hours=5, minutes=30), name="IST")
 BOOKMYSHOW_COIMBATORE_CINEMAS_URL = "https://in.bookmyshow.com/coimbatore/cinemas"
 BOOKMYSHOW_COIMBATORE_MOVIES_URL = "https://in.bookmyshow.com/movies/coimbatore"
-BOOKMYSHOW_EXPLORE_URL = "https://in.bookmyshow.com/explore/movies-coimbatore"
 DEMO_ACCESSIBILITY_NOTE = (
     "Sample/demo accessibility metadata — confirm ramp, elevator, CC, and AD with the venue before travel."
 )
@@ -53,26 +52,52 @@ VERIFIED_BMS_CINEMA_URLS: dict[str, tuple[str, str]] = {
         "KGNR",
         "https://in.bookmyshow.com/cinemas/coimbatore/karpagam-grandplex-sundarapuram/buytickets/KGNR/",
     ),
+    "karpagam theatres": (
+        "KTCO",
+        "https://in.bookmyshow.com/coimbatore/cinemas/karpagam-theatres-4k-dolby-atmos-coimbatore/KTCO",
+    ),
+    "miraj cinemas: srk mall": (
+        "MSCB",
+        "https://in.bookmyshow.com/coimbatore/cinemas/miraj-cinemas-srk-mall-coimbatore/MSCB",
+    ),
+    "sri murugan cinemas a/c 4k dolby atmos": (
+        "MRGN",
+        "https://in.bookmyshow.com/coimbatore/cinemas/murugan-cinemas-a-c-4k-atmos-thudiyalur/MRGN",
+    ),
+    "kalpana theatre 4k": (
+        "SSKC",
+        "https://in.bookmyshow.com/coimbatore/cinemas/sri-sakthi-kalpana-cinemas-kavundampalayam/SSKC",
+    ),
+    "cosmo cinemas": (
+        "CCPL",
+        "https://in.bookmyshow.com/coimbatore/cinemas/cosmo-cinemas-peelamedu-ac-4k-rgb-laser-coimbatore/CCPL",
+    ),
 }
 
 
 def build_bookmyshow_venue_url(
     venue_name: str | None,
     show_date: str | None = None,
+    venue_bms_url: str | None = None,
 ) -> str:
-    """Return the verified BookMyShow URL for a cinema (appending YYYYMMDD if dated)."""
-    if not venue_name or not venue_name.strip():
-        return BOOKMYSHOW_EXPLORE_URL
+    """Return the verified BookMyShow URL for a cinema (appending YYYYMMDD for buytickets URLs)."""
+    base_url: str | None = None
+    if venue_name and venue_name.strip():
+        entry = VERIFIED_BMS_CINEMA_URLS.get(venue_name.strip().lower())
+        if entry is not None:
+            base_url = entry[1]
 
-    entry = VERIFIED_BMS_CINEMA_URLS.get(venue_name.strip().lower())
-    if entry is None:
+    if not base_url and isinstance(venue_bms_url, str) and venue_bms_url.strip():
+        base_url = venue_bms_url.strip()
+
+    if not base_url:
         return BOOKMYSHOW_COIMBATORE_CINEMAS_URL
 
-    base_url = entry[1]
-    if show_date and show_date.strip():
+    if "/buytickets/" in base_url.lower() and show_date and show_date.strip():
         try:
             parsed = date.fromisoformat(show_date.strip())
-            return f"{base_url}{parsed.strftime('%Y%m%d')}"
+            clean_base = re.sub(r"/\d{8}/?$", "", base_url).rstrip("/")
+            return f"{clean_base}/{parsed.strftime('%Y%m%d')}"
         except ValueError:
             pass
     return base_url
@@ -115,14 +140,22 @@ def build_bookmyshow_movie_url(
     bms_showtime_url: str | None = None,
     show_date: str | None = None,
     venue_name: str | None = None,
+    venue_bms_url: str | None = None,
 ) -> tuple[str, str]:
-    """Resolve the best BookMyShow Coimbatore movie/showtime deep-link and its source type."""
+    """Resolve the direct BookMyShow movie/theatre showtimes URL (never generic Now Showing)."""
     yyyymmdd: str | None = None
     if show_date and show_date.strip():
         try:
             yyyymmdd = date.fromisoformat(show_date.strip()).strftime("%Y%m%d")
         except ValueError:
             yyyymmdd = None
+
+    def _is_generic_explore(url_val: str) -> bool:
+        low = url_val.strip().lower().rstrip("/")
+        return (
+            "/explore/" in low
+            or low in ("https://in.bookmyshow.com", "https://in.bookmyshow.com/coimbatore/cinemas")
+        )
 
     def _apply_date(url_val: str) -> str:
         clean_url = url_val.strip()
@@ -135,18 +168,18 @@ def build_bookmyshow_movie_url(
                 return f"{clean_url.rstrip('/')}/{yyyymmdd}"
         return clean_url
 
-    # 1. Explicit showtime deep-link stored on `showtimes`
+    # 1. Explicit stored movie+theatre or movie showtime deep-link
+    #    (prefer movie-specific /buytickets/{movie} or /movies/; keep venue-only /cinemas/ as step 4 unless no ET code exists)
     if isinstance(bms_showtime_url, str) and bms_showtime_url.strip():
         st_url = bms_showtime_url.strip()
         lower_st = st_url.lower()
-        if (
-            ("/buytickets/" in lower_st or "/movies/" in lower_st)
-            and "/cinemas/" not in lower_st
-            and "/explore/" not in lower_st
+        is_venue_only = "/cinemas/" in lower_st
+        if not _is_generic_explore(st_url) and not is_venue_only and (
+            "/buytickets/" in lower_st or "/movies/" in lower_st
         ):
             return _apply_date(st_url), "showtime_deep_link"
 
-    # 2. Exact BookMyShow event code (`ET00...`) -> Coimbatore buytickets or movie page
+    # 2. Exact BookMyShow event code (`ET00...`) -> Coimbatore movie showtimes buytickets URL
     code_clean = (bms_movie_code or "").strip()
     clean_slug = clean_bms_movie_slug(movie_title, slug, bms_slug)
     if code_clean:
@@ -155,32 +188,51 @@ def build_bookmyshow_movie_url(
                 f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/movie-coim-{code_clean}-MT/{yyyymmdd}",
                 "movie_coimbatore_buytickets",
             )
-        if isinstance(bms_movie_url, str) and bms_movie_url.strip():
+        if isinstance(bms_movie_url, str) and bms_movie_url.strip() and not _is_generic_explore(bms_movie_url):
             return _apply_date(bms_movie_url), "movie_coimbatore_event"
-        if isinstance(bms_event_url, str) and bms_event_url.strip():
+        if isinstance(bms_event_url, str) and bms_event_url.strip() and not _is_generic_explore(bms_event_url):
             return _apply_date(bms_event_url), "movie_coimbatore_event"
         return (
             f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}/{code_clean}",
             "movie_coimbatore_event",
         )
 
-    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies`
+    # 3. Stored direct `bms_movie_url` or `bms_event_url` on `movies` (skip generic /explore links)
     for direct_url in (bms_movie_url, bms_event_url):
-        if isinstance(direct_url, str) and direct_url.strip():
+        if isinstance(direct_url, str) and direct_url.strip() and not _is_generic_explore(direct_url):
             return _apply_date(direct_url), "movie_coimbatore_event"
 
-    # 4. Fallback for movie without BMS event code: exact movie Coimbatore search/listing
+    # 4. Selected Coimbatore theatre has a verified BookMyShow showtimes URL -> open theatre directly
+    if isinstance(bms_showtime_url, str) and bms_showtime_url.strip() and not _is_generic_explore(bms_showtime_url):
+        return _apply_date(bms_showtime_url.strip()), "venue_showtime_direct"
+
+    if venue_name and venue_name.strip():
+        venue_entry = VERIFIED_BMS_CINEMA_URLS.get(venue_name.strip().lower())
+        if venue_entry is not None or (
+            isinstance(venue_bms_url, str)
+            and venue_bms_url.strip()
+            and not _is_generic_explore(venue_bms_url)
+        ):
+            return (
+                build_bookmyshow_venue_url(
+                    venue_name, show_date=show_date, venue_bms_url=venue_bms_url
+                ),
+                "venue_showtime_direct",
+            )
+
+    # 5. Exact movie Coimbatore slug fallback (never generic Now Showing `/explore/movies-coimbatore`)
     if movie_title and movie_title.strip():
-        query = quote_plus(movie_title.strip())
+        if yyyymmdd:
+            return (
+                f"https://in.bookmyshow.com/buytickets/{clean_slug}-coimbatore/{yyyymmdd}",
+                "movie_coimbatore_slug",
+            )
         return (
-            f"{BOOKMYSHOW_EXPLORE_URL}?q={query}",
-            "movie_coimbatore_fallback",
+            f"https://in.bookmyshow.com/movies/coimbatore/{clean_slug}",
+            "movie_coimbatore_slug",
         )
 
-    # 5. Last resort if no movie context was passed at all
-    if venue_name and venue_name.strip():
-        return build_bookmyshow_venue_url(venue_name, show_date), "venue_fallback"
-    return BOOKMYSHOW_COIMBATORE_MOVIES_URL, "city_fallback"
+    return BOOKMYSHOW_COIMBATORE_CINEMAS_URL, "city_cinemas_fallback"
 
 
 def _ft_to_m(ft: float) -> float:
@@ -530,7 +582,7 @@ COIMBATORE_CINEMAS: tuple[dict[str, Any], ...] = (
         "name": "Miraj Cinemas: SRK Mall",
         "area": "Trichy Road",
         "address": "Kamachipuram, Trichy Road - 641016",
-        "bms_venue_code": None,
+        "bms_venue_code": "MSCB",
         "formats_supported": ["2D", "3D"],
         "projection_type": "standard_2d",
         "has_wheelchair_ramp": True,
@@ -550,7 +602,7 @@ COIMBATORE_CINEMAS: tuple[dict[str, Any], ...] = (
         "name": "Karpagam Theatres",
         "area": "Gandhipuram",
         "address": "Dr Rajendra Prasad Rd, Gandhipuram - 641012",
-        "bms_venue_code": None,
+        "bms_venue_code": "KTCO",
         "formats_supported": ["2D", "DOLBY_2D"],
         "projection_type": "standard_2d",
         "has_wheelchair_ramp": True,
@@ -568,7 +620,7 @@ COIMBATORE_CINEMAS: tuple[dict[str, Any], ...] = (
         "name": "Sri Murugan Cinemas A/C 4K Dolby Atmos",
         "area": "Thudiyalur",
         "address": "Mettupalayam Main Rd, Thudiyalur - 641034",
-        "bms_venue_code": None,
+        "bms_venue_code": "MRGN",
         "formats_supported": ["2D", "DOLBY_2D", "3D"],
         "projection_type": "laser_high_brightness",
         "has_wheelchair_ramp": True,
@@ -584,7 +636,7 @@ COIMBATORE_CINEMAS: tuple[dict[str, Any], ...] = (
         "name": "Cosmo Cinemas",
         "area": "Udayampalayam",
         "address": "Udayampalayam - 641028",
-        "bms_venue_code": None,
+        "bms_venue_code": "CCPL",
         "formats_supported": ["2D"],
         "projection_type": "standard_2d",
         "has_wheelchair_ramp": False,
@@ -600,7 +652,7 @@ COIMBATORE_CINEMAS: tuple[dict[str, Any], ...] = (
         "name": "Kalpana Theatre 4K",
         "area": "Kavundampalayam",
         "address": "Kavundampalayam - 641030",
-        "bms_venue_code": None,
+        "bms_venue_code": "SSKC",
         "formats_supported": ["2D", "DOLBY_2D"],
         "projection_type": "laser_high_brightness",
         "has_wheelchair_ramp": True,
@@ -760,6 +812,69 @@ async def ensure_auditorium_columns(db: AsyncSession) -> bool:
     await db.execute(
         text(
             """
+            ALTER TABLE venues
+                ADD COLUMN IF NOT EXISTS bms_venue_url text
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS movie_venue_bms_links (
+                id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+                movie_id uuid NOT NULL REFERENCES movies(id) ON DELETE CASCADE,
+                venue_id uuid NOT NULL REFERENCES venues(id) ON DELETE CASCADE,
+                bms_showtime_url text NOT NULL,
+                bms_movie_code varchar(40),
+                bms_venue_code varchar(20),
+                updated_at timestamptz NOT NULL DEFAULT now(),
+                UNIQUE (movie_id, venue_id)
+            )
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_movie_venue_bms_lookup
+                ON movie_venue_bms_links (movie_id, venue_id)
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE TABLE IF NOT EXISTS upcoming_movies (
+                tmdb_id integer PRIMARY KEY,
+                title text NOT NULL,
+                slug varchar(255) NOT NULL,
+                language varchar(24) NOT NULL,
+                release_date date,
+                poster_url text,
+                backdrop_url text,
+                overview text,
+                genres jsonb NOT NULL DEFAULT '[]'::jsonb,
+                duration_min integer,
+                vote_average double precision,
+                popularity double precision,
+                bms_slug varchar(255),
+                bms_movie_url text,
+                fetched_at timestamptz NOT NULL DEFAULT now()
+            )
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
+            CREATE INDEX IF NOT EXISTS idx_upcoming_movies_release
+                ON upcoming_movies (release_date ASC NULLS LAST, popularity DESC NULLS LAST)
+            """
+        )
+    )
+    await db.execute(
+        text(
+            """
             ALTER TABLE auditoriums
                 ADD COLUMN IF NOT EXISTS screen_number integer,
                 ADD COLUMN IF NOT EXISTS capacity integer,
@@ -881,25 +996,56 @@ async def _seed_with_session(
 
     existing_venues_rows = (
         await db.execute(
-            text("SELECT id, name, bms_venue_code FROM venues WHERE city_code = 'COIMBATORE'")
+            text(
+                """
+                SELECT
+                    v.id,
+                    v.name,
+                    v.bms_venue_code,
+                    v.bms_venue_url,
+                    COUNT(a.id) AS aud_count
+                FROM venues v
+                LEFT JOIN auditoriums a ON a.venue_id = v.id
+                WHERE v.city_code = 'COIMBATORE'
+                GROUP BY v.id, v.name, v.bms_venue_code, v.bms_venue_url
+                ORDER BY COUNT(a.id) DESC, (v.bms_venue_code IS NULL) ASC, v.id ASC
+                """
+            )
         )
     ).mappings().all()
-    venue_id_by_name: dict[str, UUID] = {
-        row["name"]: row["id"] for row in existing_venues_rows
-    }
-    existing_codes_by_name: dict[str, str | None] = {
-        row["name"]: row["bms_venue_code"] for row in existing_venues_rows
-    }
+    venue_id_by_name: dict[str, UUID] = {}
+    existing_codes_by_name: dict[str, str | None] = {}
+    existing_urls_by_name: dict[str, str | None] = {}
+    for row in existing_venues_rows:
+        v_name = row["name"]
+        if v_name not in venue_id_by_name:
+            venue_id_by_name[v_name] = row["id"]
+            existing_codes_by_name[v_name] = row["bms_venue_code"]
+            existing_urls_by_name[v_name] = row["bms_venue_url"]
 
     venues_inserted = 0
     for cinema in COIMBATORE_CINEMAS:
         name = cinema["name"]
         verified_code = cinema["bms_venue_code"]
+        verified_url = build_bookmyshow_venue_url(name)
         if name in venue_id_by_name:
-            if verified_code and existing_codes_by_name.get(name) != verified_code:
+            if (
+                verified_code and existing_codes_by_name.get(name) != verified_code
+            ) or (verified_url and existing_urls_by_name.get(name) != verified_url):
                 await db.execute(
-                    text("UPDATE venues SET bms_venue_code = :code WHERE id = :id"),
-                    {"code": verified_code, "id": venue_id_by_name[name]},
+                    text(
+                        """
+                        UPDATE venues
+                        SET bms_venue_code = COALESCE(:code, bms_venue_code),
+                            bms_venue_url = COALESCE(:url, bms_venue_url)
+                        WHERE id = :id
+                        """
+                    ),
+                    {
+                        "code": verified_code,
+                        "url": verified_url,
+                        "id": venue_id_by_name[name],
+                    },
                 )
             continue
 
@@ -911,6 +1057,7 @@ async def _seed_with_session(
                         name,
                         city_code,
                         bms_venue_code,
+                        bms_venue_url,
                         has_wheelchair_ramp,
                         has_elevator,
                         has_accessible_restroom,
@@ -922,6 +1069,7 @@ async def _seed_with_session(
                         :name,
                         'COIMBATORE',
                         :bms_venue_code,
+                        :bms_venue_url,
                         :has_wheelchair_ramp,
                         :has_elevator,
                         :has_accessible_restroom,
@@ -935,6 +1083,7 @@ async def _seed_with_session(
                 {
                     "name": name,
                     "bms_venue_code": verified_code,
+                    "bms_venue_url": verified_url,
                     "has_wheelchair_ramp": cinema["has_wheelchair_ramp"],
                     "has_elevator": cinema["has_elevator"],
                     "has_accessible_restroom": cinema["has_accessible_restroom"],

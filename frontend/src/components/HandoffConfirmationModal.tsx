@@ -25,8 +25,10 @@ function formatDeepLinkBadge(deepLinkType?: string): string | null {
       return "Exact Coimbatore Movie Showtimes Link";
     case "movie_coimbatore_event":
       return "Direct BookMyShow Movie Event Link";
-    case "movie_coimbatore_fallback":
-      return "Coimbatore Movie Lookup Fallback";
+    case "venue_showtime_direct":
+      return "Direct Selected Theatre Showtimes";
+    case "movie_coimbatore_slug":
+      return "Direct Coimbatore Movie Link";
     default:
       return null;
   }
@@ -141,6 +143,20 @@ export function HandoffConfirmationModal({
                   className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:bg-white/15"
                 >
                   <span>Theatre Showtimes</span>
+                  <ExternalLinkIcon className="h-3.5 w-3.5" />
+                </a>
+              )}
+
+            {handoff.movie_bookmyshow_url &&
+              handoff.movie_bookmyshow_url !== handoff.bookmyshow_url &&
+              handoff.movie_bookmyshow_url !== handoff.venue_bookmyshow_url && (
+                <a
+                  href={handoff.movie_bookmyshow_url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-2 text-xs font-semibold text-zinc-200 transition hover:bg-white/15"
+                >
+                  <span>Movie Page</span>
                   <ExternalLinkIcon className="h-3.5 w-3.5" />
                 </a>
               )}

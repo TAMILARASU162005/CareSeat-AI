@@ -55,6 +55,40 @@ export interface Movie {
   bms_movie_url?: string | null;
 }
 
+export interface UpcomingMovie {
+  tmdb_id: number;
+  title: string;
+  slug: string;
+  language: string;
+  release_date: string | null;
+  poster_url: string | null;
+  backdrop_url: string | null;
+  overview: string | null;
+  genres: string[];
+  duration_min: number | null;
+  vote_average: number | null;
+  popularity: number | null;
+  bms_slug?: string | null;
+  bms_movie_url?: string | null;
+}
+
+export interface UpcomingMoviesResponse {
+  region: string;
+  languages_included: string[];
+  dates_minimum: string | null;
+  dates_maximum: string | null;
+  cached: boolean;
+  cache_ttl_seconds: number;
+  source:
+    | "tmdb_live"
+    | "tmdb_memory_cache"
+    | "tmdb_db_cache"
+    | "tmdb_unavailable";
+  fetched_at: string | null;
+  error: string | null;
+  movies: UpcomingMovie[];
+}
+
 export interface CinemaAccessibility {
   has_wheelchair_ramp: boolean;
   has_elevator: boolean;
@@ -397,6 +431,7 @@ export interface BookMyShowHandoffRequest {
   movie_title?: string | null;
   showtime_id?: string | null;
   bms_showtime_url?: string | null;
+  venue_id?: string | null;
   venue_name?: string | null;
   screen_name?: string | null;
   show_date?: string | null;
@@ -411,6 +446,7 @@ export interface BookMyShowHandoffRequest {
 export interface BookMyShowHandoffResponse {
   bookmyshow_url: string;
   venue_bookmyshow_url?: string | null;
+  movie_bookmyshow_url?: string | null;
   deep_link_type?: string;
   has_selected_seats: boolean;
   copy_text: string;

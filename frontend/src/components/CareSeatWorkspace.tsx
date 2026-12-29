@@ -19,7 +19,10 @@ import {
   ShareIcon,
   UsersIcon,
 } from "@/components/Icons";
-import { MovieSelector } from "@/components/MovieSelector";
+import {
+  MovieSelector,
+  type MovieBrowserTab,
+} from "@/components/MovieSelector";
 import { ProfilePicker } from "@/components/ProfilePicker";
 import { QuickComfortQuizModal } from "@/components/QuickComfortQuizModal";
 import { RecommendationsStrip } from "@/components/RecommendationsStrip";
@@ -35,6 +38,7 @@ import {
   fetchMovieShowtimes,
   fetchMovies,
   fetchProfiles,
+  fetchUpcomingMovies,
   scoreGroupSeats,
   scoreSeats,
 } from "@/lib/api";
@@ -58,6 +62,8 @@ import type {
   ScoredSeat,
   ShowtimeSlot,
   UiLanguage,
+  UpcomingMovie,
+  UpcomingMoviesResponse,
 } from "@/types/careseat";
 
 interface CareSeatWorkspaceProps {
@@ -80,12 +86,23 @@ function normalizeProjection(proj: string): ProjectionType {
 
 function predictBookMyShowDeepLink(params: {
   movie: Movie | null;
+  upcomingMovie?: UpcomingMovie | null;
   slot?: ShowtimeSlot | null;
   showDate?: string;
   cinema?: CinemaShowtimes | null;
 }): string {
-  const { movie, slot, showDate, cinema } = params;
-  if (slot?.bms_showtime_url && !slot.bms_showtime_url.includes("/cinemas/")) {
+  const { movie, upcomingMovie, slot, showDate, cinema } = params;
+  const isGenericExplore = (url?: string | null) =>
+    !url ||
+    url.includes("/explore/") ||
+    url === "https://in.bookmyshow.com" ||
+    url === "https://in.bookmyshow.com/coimbatore/cinemas";
+
+  if (
+    slot?.bms_showtime_url &&
+    !isGenericExplore(slot.bms_showtime_url) &&
+    !slot.bms_showtime_url.includes("/cinemas/")
+  ) {
     return slot.bms_showtime_url;
   }
   if (movie?.bms_movie_code) {
@@ -99,16 +116,26 @@ function predictBookMyShowDeepLink(params: {
     }
     return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}/${movie.bms_movie_code}`;
   }
-  if (movie?.bms_movie_url) {
+  if (movie?.bms_movie_url && !isGenericExplore(movie.bms_movie_url) && movie.bms_movie_code) {
     return movie.bms_movie_url;
   }
-  if (movie?.title) {
-    return `https://in.bookmyshow.com/explore/movies-coimbatore?q=${encodeURIComponent(
-      movie.title
-    ).replace(/%20/g, "+")}`;
-  }
-  if (cinema?.bms_venue_url) {
+  if (cinema?.bms_venue_url && !isGenericExplore(cinema.bms_venue_url)) {
     return cinema.bms_venue_url;
+  }
+  if (slot?.bms_showtime_url && !isGenericExplore(slot.bms_showtime_url)) {
+    return slot.bms_showtime_url;
+  }
+  const slugSource = movie ?? upcomingMovie;
+  if (slugSource) {
+    const cleanSlug =
+      slugSource.bms_slug || slugSource.slug.replace(/-\d+$/, "") || "movie";
+    if (showDate && /^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
+      return `https://in.bookmyshow.com/buytickets/${cleanSlug}-coimbatore/${showDate.replaceAll(
+        "-",
+        ""
+      )}`;
+    }
+    return `https://in.bookmyshow.com/movies/coimbatore/${cleanSlug}`;
   }
   return "https://in.bookmyshow.com/movies/coimbatore";
 }
@@ -117,14 +144,22 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   const [uiLang, setUiLang] = useState<UiLanguage>("en");
   const [step, setStep] = useState<BookingStep>(1);
 
-  // Health, Movies, Profiles
+  // Health, Movies, Upcoming Movies, Profiles
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthLoading, setHealthLoading] = useState(true);
   const [healthError, setHealthError] = useState(false);
 
+  const [movieTab, setMovieTab] = useState<MovieBrowserTab>("now_showing");
   const [movies, setMovies] = useState<Movie[]>([]);
   const [moviesLoading, setMoviesLoading] = useState(true);
   const [moviesError, setMoviesError] = useState<string | null>(null);
+
+  const [upcomingData, setUpcomingData] =
+    useState<UpcomingMoviesResponse | null>(null);
+  const [upcomingLoading, setUpcomingLoading] = useState(false);
+  const [upcomingError, setUpcomingError] = useState<string | null>(null);
+  const [previewingUpcoming, setPreviewingUpcoming] =
+    useState<UpcomingMovie | null>(null);
 
   const [profiles, setProfiles] = useState<ComfortProfile[]>([]);
   const [profilesLoading, setProfilesLoading] = useState(true);
@@ -188,6 +223,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   const [handoffToast, setHandoffToast] = useState<string | null>(null);
 
   const [reloadTick, setReloadTick] = useState(0);
+  const [upcomingReloadTick, setUpcomingReloadTick] = useState(0);
   const t = UI_COPY[uiLang];
 
   // Initial load with instant SWR cache hydration + silent background refresh
@@ -199,23 +235,31 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       setHealthError(false);
       setMoviesLoading(true);
       setMoviesError(null);
+      setUpcomingLoading(true);
+      setUpcomingError(null);
       setProfilesLoading(true);
       setProfilesError(null);
 
       const force = reloadTick > 0;
-      const [healthRes, profilesRes, moviesRes] = await Promise.allSettled([
-        fetchHealth(controller.signal),
-        fetchProfiles({
-          signal: controller.signal,
-          forceRefresh: force,
-          onRevalidated: (freshProfiles) => setProfiles(freshProfiles),
-        }),
-        fetchMovies(undefined, {
-          signal: controller.signal,
-          forceRefresh: force,
-          onRevalidated: (freshMovies) => setMovies(freshMovies),
-        }),
-      ]);
+      const [healthRes, profilesRes, moviesRes, upcomingRes] =
+        await Promise.allSettled([
+          fetchHealth(controller.signal),
+          fetchProfiles({
+            signal: controller.signal,
+            forceRefresh: force,
+            onRevalidated: (freshProfiles) => setProfiles(freshProfiles),
+          }),
+          fetchMovies(undefined, {
+            signal: controller.signal,
+            forceRefresh: force,
+            onRevalidated: (freshMovies) => setMovies(freshMovies),
+          }),
+          fetchUpcomingMovies(undefined, {
+            signal: controller.signal,
+            forceRefresh: force,
+            onRevalidated: (freshUpcoming) => setUpcomingData(freshUpcoming),
+          }),
+        ]);
 
       if (controller.signal.aborted) return;
 
@@ -267,11 +311,55 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         );
       }
       setMoviesLoading(false);
+
+      if (upcomingRes.status === "fulfilled") {
+        setUpcomingData(upcomingRes.value);
+        setUpcomingError(null);
+      } else {
+        setUpcomingError(
+          upcomingRes.reason instanceof ApiError
+            ? upcomingRes.reason.message
+            : "Failed to load upcoming movies from TMDB."
+        );
+      }
+      setUpcomingLoading(false);
     }
 
     void loadInitial();
     return () => controller.abort();
   }, [reloadTick]);
+
+  // Explicit refresh for Upcoming Movies tab
+  useEffect(() => {
+    if (upcomingReloadTick === 0) return;
+    const controller = new AbortController();
+
+    async function refreshUpcoming() {
+      setUpcomingLoading(true);
+      setUpcomingError(null);
+      try {
+        const res = await fetchUpcomingMovies(undefined, {
+          signal: controller.signal,
+          forceRefresh: true,
+        });
+        setUpcomingData(res);
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") return;
+        setUpcomingError(
+          err instanceof ApiError
+            ? err.message
+            : "Failed to refresh TMDB upcoming movies."
+        );
+      } finally {
+        if (!controller.signal.aborted) {
+          setUpcomingLoading(false);
+        }
+      }
+    }
+
+    void refreshUpcoming();
+    return () => controller.abort();
+  }, [upcomingReloadTick]);
 
   // Fetch running Coimbatore theatres & show timings for the chosen movie (SWR cached)
   useEffect(() => {
@@ -333,7 +421,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
 
   // Score screen seats cleanly when user reaches Step 4
   useEffect(() => {
-    if (step !== 4 || !selectedMovie) return;
+    if (step !== 4 || (!selectedMovie && !previewingUpcoming)) return;
     const effectiveProfile = customWeights
       ? "custom_quiz"
       : selectedProfileCode;
@@ -348,8 +436,11 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           {
             profile_code: effectiveProfile,
             auditorium_id: activeAuditoriumId,
-            movie_id: selectedMovie.id,
-            duration_min: selectedMovie.duration_min || 135,
+            movie_id: selectedMovie?.id ?? null,
+            duration_min:
+              selectedMovie?.duration_min ??
+              previewingUpcoming?.duration_min ??
+              135,
             format,
             projection_type: projectionType,
             cc_enabled: ccEnabled,
@@ -404,6 +495,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     customWeights,
     activeAuditoriumId,
     selectedMovie,
+    previewingUpcoming,
     format,
     projectionType,
     ccEnabled,
@@ -417,7 +509,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     if (
       step !== 4 ||
       seatMode !== "group" ||
-      !selectedMovie ||
+      (!selectedMovie && !previewingUpcoming) ||
       groupMembers.length < 2
     ) {
       return;
@@ -431,8 +523,11 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         const res = await scoreGroupSeats(
           {
             auditorium_id: activeAuditoriumId,
-            movie_id: selectedMovie.id,
-            duration_min: selectedMovie.duration_min || 135,
+            movie_id: selectedMovie?.id ?? null,
+            duration_min:
+              selectedMovie?.duration_min ??
+              previewingUpcoming?.duration_min ??
+              135,
             format,
             projection_type: projectionType,
             cc_enabled: ccEnabled,
@@ -469,6 +564,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     groupMembers,
     activeAuditoriumId,
     selectedMovie,
+    previewingUpcoming,
     format,
     projectionType,
     ccEnabled,
@@ -484,6 +580,7 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   };
 
   const handleSelectMovie = (movie: Movie) => {
+    setPreviewingUpcoming(null);
     if (selectedMovie?.id !== movie.id) {
       setSelectedDate("");
       setShowtimesData(null);
@@ -496,6 +593,22 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
     }
     setSelectedMovie(movie);
     setStep(2);
+    scrollToTop();
+  };
+
+  const handlePreviewUpcomingComfort = (upMovie: UpcomingMovie) => {
+    setSelectedMovie(null);
+    setShowtimesData(null);
+    setSelectedVenueId(null);
+    setSelectedSlot(null);
+    setSelectedSeatLabels([]);
+    setCompareSeatLabels([]);
+    setScoreData(null);
+    setGroupData(null);
+    setPreviewingUpcoming(upMovie);
+    setFormat("2D");
+    setProjectionType("standard_2d");
+    setStep(4);
     scrollToTop();
   };
 
@@ -650,15 +763,18 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
   }, [seatMode, groupData]);
 
   const maxReachableStep: BookingStep = useMemo(() => {
+    if (previewingUpcoming && !selectedMovie) return 4;
     if (!selectedMovie) return 1;
     if (!selectedCinema) return 2;
     if (!selectedSlot) return 3;
     return 4;
-  }, [selectedMovie, selectedCinema, selectedSlot]);
+  }, [previewingUpcoming, selectedMovie, selectedCinema, selectedSlot]);
 
   const handleSharePick = async () => {
-    if (!selectedMovie || !selectedCinema || !selectedSlot) return;
-    const screenLabel = scoreData?.screen_name ?? selectedSlot.screen_name;
+    const activeTitle = selectedMovie?.title ?? previewingUpcoming?.title;
+    if (!activeTitle) return;
+    const screenLabel =
+      scoreData?.screen_name ?? selectedSlot?.screen_name ?? "Template Hall";
     const chosen =
       selectedSeatLabels.length > 0
         ? selectedSeatLabels
@@ -678,33 +794,41 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
 
     const bmsLink = predictBookMyShowDeepLink({
       movie: selectedMovie,
+      upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
       showDate: selectedDate,
       cinema: selectedCinema,
     });
 
-    const message = [
+    const lines = [
       `🎬 *CareSeat.AI Comfort Seat Pick*`,
-      `Movie: ${selectedMovie.title}`,
-      `Theatre: ${selectedCinema.name} (${selectedCinema.area})`,
-      `Show: ${selectedDateLabel} • ${selectedSlot.show_time_label} (${format}) · ${screenLabel}`,
+      `Movie: ${activeTitle}`,
+      selectedCinema
+        ? `Theatre: ${selectedCinema.name} (${selectedCinema.area})`
+        : "Theatre: Coimbatore Comfort Preview",
+      selectedSlot
+        ? `Show: ${selectedDateLabel} • ${selectedSlot.show_time_label} (${format}) · ${screenLabel}`
+        : `Screen: ${screenLabel} (${format})`,
       `Seats: ${chosen.join(", ") || "TBD"}${avgScoreText}`,
       `Book on BookMyShow: ${bmsLink}`,
-    ].join("\n");
+    ];
 
     if (typeof navigator !== "undefined" && navigator.clipboard) {
-      await navigator.clipboard.writeText(message).catch(() => {});
+      await navigator.clipboard.writeText(lines.join("\n")).catch(() => {});
       setHandoffToast(t.shareCopied);
       setTimeout(() => setHandoffToast(null), 3200);
     }
   };
 
   const triggerBookMyShowHandoff = async (seatsToSend: string[]) => {
-    if (!selectedMovie || !selectedCinema) return;
+    const activeTitle = selectedMovie?.title ?? previewingUpcoming?.title;
+    if (!activeTitle) return;
+    if (!selectedCinema && !previewingUpcoming) return;
     setHandoffSubmitting(true);
 
     const targetFallbackUrl = predictBookMyShowDeepLink({
       movie: selectedMovie,
+      upcomingMovie: previewingUpcoming,
       slot: selectedSlot,
       showDate: selectedDate,
       cinema: selectedCinema,
@@ -721,11 +845,15 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
 
     try {
       const res = await createBookMyShowHandoff({
-        movie_id: selectedMovie.id,
-        movie_title: selectedMovie.title,
+        movie_id: selectedMovie?.id ?? null,
+        movie_title: activeTitle,
         showtime_id: selectedSlot?.id ?? null,
-        bms_showtime_url: selectedSlot?.bms_showtime_url ?? null,
-        venue_name: selectedCinema.name,
+        bms_showtime_url:
+          selectedSlot?.bms_showtime_url ??
+          previewingUpcoming?.bms_movie_url ??
+          null,
+        venue_id: selectedCinema?.venue_id ?? null,
+        venue_name: selectedCinema?.name ?? null,
         screen_name:
           scoreData?.screen_name ?? selectedSlot?.screen_name ?? null,
         show_date: selectedDate || null,
@@ -777,8 +905,10 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
 
   const handleResetFlow = () => {
     setStep(1);
+    setMovieTab("now_showing");
     setSelectedLanguage("ALL");
     setSelectedMovie(null);
+    setPreviewingUpcoming(null);
     setShowtimesData(null);
     setSelectedDate("");
     setSelectedVenueId(null);
@@ -907,19 +1037,29 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
           })}
         </nav>
 
-        {/* STEP 1: Hero + Movie Poster Grid */}
+        {/* STEP 1: Hero + Now Showing / Upcoming Movie Poster Grid */}
         {step === 1 && (
           <>
             <HeroBanner uiLang={uiLang} hasLogo={hasLogo} />
             <MovieSelector
               uiLang={uiLang}
+              activeTab={movieTab}
+              onChangeTab={(nextTab) => {
+                setMovieTab(nextTab);
+                setSelectedLanguage("ALL");
+              }}
               movies={movies}
               loading={moviesLoading}
               error={moviesError}
+              upcomingData={upcomingData}
+              upcomingLoading={upcomingLoading}
+              upcomingError={upcomingError}
+              onRetryUpcoming={() => setUpcomingReloadTick((n) => n + 1)}
               selectedLanguage={selectedLanguage}
               onSelectLanguage={setSelectedLanguage}
               selectedMovieId={selectedMovie?.id ?? null}
               onSelectMovie={handleSelectMovie}
+              onPreviewUpcomingComfort={handlePreviewUpcomingComfort}
             />
           </>
         )}
@@ -960,35 +1100,57 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
         )}
 
         {/* STEP 4: Seat Preview & Ergonomic Score */}
-        {step === 4 && selectedMovie && selectedCinema && selectedSlot && (
+        {step === 4 &&
+          ((selectedMovie && selectedCinema && selectedSlot) ||
+            previewingUpcoming) && (
           <>
             <div className="flex flex-col gap-3 rounded-2xl border border-amber-400/30 bg-gradient-to-r from-amber-500/10 via-black/45 to-blue-500/10 p-4 backdrop-blur-xl sm:flex-row sm:items-center sm:justify-between">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
-                  onClick={() => setStep(3)}
+                  onClick={() => setStep(selectedCinema ? 3 : 1)}
                   className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-white/15 bg-white/[0.06] px-3 py-1.5 text-xs font-medium text-zinc-200 transition hover:bg-white/15"
                 >
                   <ArrowLeftIcon className="h-3.5 w-3.5" />
                   <span>{t.back}</span>
                 </button>
-                <p className="text-xs font-medium text-zinc-100 sm:text-sm">
-                  <span className="font-bold text-white">
-                    {selectedMovie.title}
-                  </span>{" "}
-                  <span className="text-zinc-500">•</span>{" "}
-                  <span className="text-amber-200">{selectedCinema.name}</span>{" "}
-                  <span className="text-zinc-500">•</span>{" "}
-                  <span>{selectedDateLabel}</span>{" "}
-                  <span className="text-zinc-500">•</span>{" "}
-                  <span className="font-mono font-semibold text-emerald-300">
-                    {selectedSlot.show_time_label}
-                  </span>{" "}
-                  <span className="text-zinc-500">•</span>{" "}
-                  <span className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">
-                    {format}
-                  </span>
-                </p>
+                {selectedMovie && selectedCinema && selectedSlot ? (
+                  <p className="text-xs font-medium text-zinc-100 sm:text-sm">
+                    <span className="font-bold text-white">
+                      {selectedMovie.title}
+                    </span>{" "}
+                    <span className="text-zinc-500">•</span>{" "}
+                    <span className="text-amber-200">{selectedCinema.name}</span>{" "}
+                    <span className="text-zinc-500">•</span>{" "}
+                    <span>{selectedDateLabel}</span>{" "}
+                    <span className="text-zinc-500">•</span>{" "}
+                    <span className="font-mono font-semibold text-emerald-300">
+                      {selectedSlot.show_time_label}
+                    </span>{" "}
+                    <span className="text-zinc-500">•</span>{" "}
+                    <span className="rounded border border-white/15 bg-white/10 px-1.5 py-0.5 font-mono text-[11px]">
+                      {format}
+                    </span>
+                  </p>
+                ) : (
+                  <p className="text-xs font-medium text-zinc-100 sm:text-sm">
+                    <span className="font-bold text-white">
+                      {previewingUpcoming?.title}
+                    </span>{" "}
+                    <span className="text-zinc-500">•</span>{" "}
+                    <span className="rounded border border-blue-400/40 bg-blue-500/15 px-2 py-0.5 text-[11px] font-semibold text-blue-200">
+                      Upcoming Comfort Preview
+                    </span>{" "}
+                    {previewingUpcoming?.release_date && (
+                      <>
+                        <span className="text-zinc-500">•</span>{" "}
+                        <span className="text-amber-200">
+                          Release: {previewingUpcoming.release_date}
+                        </span>
+                      </>
+                    )}
+                  </p>
+                )}
               </div>
 
               {/* Solo / Group (2-4) Mode Switcher */}
@@ -1077,28 +1239,42 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                   maxCols={scoreData?.max_cols ?? 12}
                   aisleAfterCols={scoreData?.aisle_after_cols ?? [2, 10]}
                   screenName={
-                    scoreData?.screen_name ?? selectedSlot.screen_name
+                    scoreData?.screen_name ??
+                    selectedSlot?.screen_name ??
+                    "Standard Template Hall"
                   }
-                  capacity={scoreData?.capacity ?? selectedSlot.capacity}
+                  capacity={
+                    scoreData?.capacity ?? selectedSlot?.capacity ?? 120
+                  }
                   capacityVerified={
                     scoreData?.capacity_verified ??
-                    selectedSlot.capacity_verified
+                    selectedSlot?.capacity_verified ??
+                    false
                   }
                   screenWidthFt={
-                    scoreData?.screen_width_ft ?? selectedSlot.screen_width_ft
+                    scoreData?.screen_width_ft ??
+                    selectedSlot?.screen_width_ft ??
+                    46.0
                   }
                   screenHeightFt={
-                    scoreData?.screen_height_ft ?? selectedSlot.screen_height_ft
+                    scoreData?.screen_height_ft ??
+                    selectedSlot?.screen_height_ft ??
+                    19.7
                   }
                   audioSystem={
-                    scoreData?.audio_system ?? selectedSlot.audio_system
+                    scoreData?.audio_system ??
+                    selectedSlot?.audio_system ??
+                    "Dolby Atmos"
                   }
                   projectionLabel={
                     scoreData?.projection_label ??
-                    selectedSlot.projection_label
+                    selectedSlot?.projection_label ??
+                    "Digital 4K"
                   }
                   layoutSource={
-                    scoreData?.layout_source ?? selectedSlot.layout_source
+                    scoreData?.layout_source ??
+                    selectedSlot?.layout_source ??
+                    "estimated_from_specs"
                   }
                   heatmapLayer={heatmapLayer}
                   onChangeHeatmapLayer={setHeatmapLayer}
@@ -1127,17 +1303,24 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                       : false
                   }
                   screenName={
-                    scoreData?.screen_name ?? selectedSlot.screen_name
+                    scoreData?.screen_name ??
+                    selectedSlot?.screen_name ??
+                    "Standard Template Hall"
                   }
                   screenWidthFt={
-                    scoreData?.screen_width_ft ?? selectedSlot.screen_width_ft
+                    scoreData?.screen_width_ft ??
+                    selectedSlot?.screen_width_ft ??
+                    46.0
                   }
                   screenHeightFt={
-                    scoreData?.screen_height_ft ?? selectedSlot.screen_height_ft
+                    scoreData?.screen_height_ft ??
+                    selectedSlot?.screen_height_ft ??
+                    19.7
                   }
                   projectionLabel={
                     scoreData?.projection_label ??
-                    selectedSlot.projection_label
+                    selectedSlot?.projection_label ??
+                    "Digital 4K"
                   }
                   onToggleSelect={handleToggleSelectSeat}
                   onToggleCompare={handleToggleCompareSeat}
@@ -1177,7 +1360,11 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
             {/* Collapsible Admin Exact Layout Calibrator */}
             <AdminLayoutDrawer
               auditoriumId={scoreData?.auditorium_id ?? activeAuditoriumId}
-              screenName={scoreData?.screen_name ?? selectedSlot.screen_name}
+              screenName={
+                scoreData?.screen_name ??
+                selectedSlot?.screen_name ??
+                "Standard Template Hall"
+              }
               seats={scoreData?.seats ?? []}
               aisleAfterCols={scoreData?.aisle_after_cols ?? [2, 10]}
               onLayoutSaved={() => setLayoutRefreshTick((n) => n + 1)}

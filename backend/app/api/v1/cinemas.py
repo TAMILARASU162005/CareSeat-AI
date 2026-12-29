@@ -406,6 +406,7 @@ async def _ensure_coimbatore_venues_and_screens(
             v.name AS venue_name,
             v.city_code,
             v.bms_venue_code,
+            v.bms_venue_url,
             v.has_wheelchair_ramp,
             v.has_elevator,
             v.has_accessible_restroom,
@@ -942,6 +943,28 @@ async def get_movie_showtimes(
 
     venues, screens_by_venue_id = await _ensure_coimbatore_venues_and_screens(db)
 
+    venue_link_by_id: dict[UUID, str] = {}
+    try:
+        mv_rows = (
+            await db.execute(
+                text(
+                    """
+                    SELECT venue_id, bms_showtime_url
+                    FROM movie_venue_bms_links
+                    WHERE movie_id = :movie_id
+                    """
+                ),
+                {"movie_id": movie_uuid},
+            )
+        ).mappings().all()
+        venue_link_by_id = {
+            r["venue_id"]: str(r["bms_showtime_url"])
+            for r in mv_rows
+            if r.get("bms_showtime_url")
+        }
+    except Exception:
+        venue_link_by_id = {}
+
     db_showtimes = (
         await db.execute(
             text(
@@ -981,11 +1004,13 @@ async def get_movie_showtimes(
     ).mappings().all()
 
     showtimes_by_venue: dict[UUID, list[ShowtimeSlotOut]] = {}
-    venue_name_by_id = {v["venue_id"]: v["venue_name"] for v in venues}
+    venue_by_id = {v["venue_id"]: v for v in venues}
     for row in db_showtimes:
         row_dict = dict(row)
         v_id = row_dict["venue_id"]
-        v_name = venue_name_by_id.get(v_id, "")
+        v_info = venue_by_id.get(v_id, {})
+        v_name = v_info.get("venue_name", "")
+        v_bms_url = v_info.get("bms_venue_url")
         scr_out = _build_screen_out(
             venue_name=v_name, aud_row=row_dict, show_date=target_date_str
         )
@@ -997,9 +1022,10 @@ async def get_movie_showtimes(
             bms_movie_code=movie_row["bms_movie_code"],
             bms_movie_url=movie_row["bms_movie_url"],
             bms_event_url=movie_row["bms_event_url"],
-            bms_showtime_url=row_dict.get("bms_showtime_url"),
+            bms_showtime_url=venue_link_by_id.get(v_id) or row_dict.get("bms_showtime_url"),
             show_date=target_date_str,
             venue_name=v_name,
+            venue_bms_url=v_bms_url,
         )
         showtimes_by_venue.setdefault(v_id, []).append(
             ShowtimeSlotOut(
@@ -1068,6 +1094,18 @@ async def get_movie_showtimes(
                 ],
             )
             slots = []
+            fallback_slot_url, _ = build_bookmyshow_movie_url(
+                movie_title=movie_row["title"],
+                slug=movie_row["slug"],
+                bms_slug=movie_row["bms_slug"],
+                bms_movie_code=movie_row["bms_movie_code"],
+                bms_movie_url=movie_row["bms_movie_url"],
+                bms_event_url=movie_row["bms_event_url"],
+                bms_showtime_url=venue_link_by_id.get(v_id),
+                show_date=target_date_str,
+                venue_name=v_name,
+                venue_bms_url=venue.get("bms_venue_url"),
+            )
             for p_scr in picked_dicts:
                 scr = screen_lookup[p_scr["id"]]
                 for slot in build_demo_slots_for_screen(
@@ -1096,7 +1134,7 @@ async def get_movie_showtimes(
                             format=slot["format"],
                             cc_enabled=slot["cc_enabled"],
                             ad_enabled=slot["ad_enabled"],
-                            bms_showtime_url=bms_movie_url,
+                            bms_showtime_url=fallback_slot_url,
                             bms_movie_url=bms_movie_url,
                             is_demo=True,
                         )
