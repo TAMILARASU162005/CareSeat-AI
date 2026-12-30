@@ -68,6 +68,7 @@ export interface UpcomingMovie {
   duration_min: number | null;
   vote_average: number | null;
   popularity: number | null;
+  bms_movie_code?: string | null;
   bms_slug?: string | null;
   bms_movie_url?: string | null;
 }

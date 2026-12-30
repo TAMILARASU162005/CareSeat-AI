@@ -11,6 +11,7 @@ import {
   RefreshIcon,
   XIcon,
 } from "@/components/Icons";
+import { buildBookMyShowShowtimesUrl } from "@/lib/bms";
 import { UI_COPY, formatMovieLanguage } from "@/lib/i18n";
 import type {
   Movie,
@@ -61,17 +62,13 @@ function optimizeTmdbPosterUrl(url: string | null | undefined): string | null {
 }
 
 function getUpcomingBookMyShowUrl(movie: UpcomingMovie): string {
-  const url = movie.bms_movie_url?.trim() ?? "";
-  if (
-    url.startsWith("https://in.bookmyshow.com/") &&
-    !url.includes("/explore/") &&
-    !url.includes("/cinemas/") &&
-    (/\/buytickets\/|\/movies\//i.test(url)) &&
-    /ET\d{6,12}/i.test(url)
-  ) {
-    return url;
-  }
-  return "https://in.bookmyshow.com/explore/movies-coimbatore";
+  return buildBookMyShowShowtimesUrl({
+    bmsMovieCode: movie.bms_movie_code ?? null,
+    bmsMovieUrl: movie.bms_movie_url,
+    bmsSlug: movie.bms_slug,
+    movieTitle: movie.title,
+    fallbackSlug: movie.slug,
+  });
 }
 
 export function MovieSelector({

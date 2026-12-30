@@ -1,5 +1,5 @@
-const STATIC_CACHE = "careseat-static-v4";
-const API_CACHE = "careseat-api-v4";
+const STATIC_CACHE = "careseat-static-v5";
+const API_CACHE = "careseat-api-v5";
 
 const PRECACHE_URLS = [
   "/manifest.json",

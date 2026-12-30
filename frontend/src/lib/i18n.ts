@@ -77,6 +77,7 @@ export const UI_COPY: Record<
     clearSelection: string;
     selectedSummary: string;
     proceedToBms: string;
+    bmsPreviewNote: string;
     sharePick: string;
     shareCopied: string;
     handoffModalTitle: string;
@@ -169,6 +170,7 @@ export const UI_COPY: Record<
     clearSelection: "Clear",
     selectedSummary: "Preferred Seats",
     proceedToBms: "Book on BookMyShow ↗",
+    bmsPreviewNote: "Seat preview only — verify exact showtimes & book on BookMyShow.",
     sharePick: "Share Pick",
     shareCopied: "WhatsApp Share Text Copied!",
     handoffModalTitle: "Seat Checklist Ready for BookMyShow",
@@ -260,6 +262,7 @@ export const UI_COPY: Record<
     clearSelection: "நீக்கு",
     selectedSummary: "தேர்ந்தெடுத்த இருக்கைகள்",
     proceedToBms: "BookMyShow-ல் முன்பதிவு செய் ↗",
+    bmsPreviewNote: "இருக்கை முன்னோட்டம் மட்டுமே — சரியான காட்சி நேரத்தை BookMyShow-ல் சரிபார்த்து முன்பதிவு செய்யுங்கள்.",
     sharePick: "பகிர் (Share)",
     shareCopied: "WhatsApp பகிர்வு உரை நகலெடுக்கப்பட்டது!",
     handoffModalTitle: "BookMyShow-க்கான இருக்கை சரிபார்ப்பு பட்டியல்",

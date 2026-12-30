@@ -50,6 +50,13 @@ import {
   clearClientCaches,
   purgeLegacyClientCaches,
 } from "@/lib/cache";
+import {
+  BMS_EXPLORE_COIMBATORE,
+  buildBookMyShowShowtimesUrl,
+  isBookMyShowMovieOrTicketsUrl,
+  isBuyticketsUrl,
+  isVerifiedBookMyShowUrl,
+} from "@/lib/bms";
 import { UI_COPY } from "@/lib/i18n";
 import type {
   BookingStep,
@@ -91,40 +98,6 @@ function normalizeProjection(proj: string): ProjectionType {
   return "standard_2d";
 }
 
-const BMS_EXPLORE_COIMBATORE =
-  "https://in.bookmyshow.com/explore/movies-coimbatore";
-const BMS_ET_CODE_REGEX = /ET\d{6,}/i;
-
-function isVerifiedBookMyShowUrl(url?: string | null): url is string {
-  if (!url || !url.trim()) return false;
-  const low = url.trim().toLowerCase();
-  if (!low.startsWith("https://in.bookmyshow.com/")) return false;
-  if (low.includes("/explore/") || low.includes("/cinemas/")) return false;
-  if (!low.includes("/buytickets/") && !low.includes("/movies/")) return false;
-  return BMS_ET_CODE_REGEX.test(url);
-}
-
-function applyDateToVerifiedBuyticketsUrl(
-  verifiedUrl: string,
-  showDate?: string
-): string {
-  const clean = verifiedUrl.trim();
-  if (!showDate || !/^\d{4}-\d{2}-\d{2}$/.test(showDate)) {
-    return clean;
-  }
-  if (!clean.toLowerCase().includes("/buytickets/")) {
-    return clean;
-  }
-  const yyyymmdd = showDate.replaceAll("-", "");
-  if (/\/\d{8}\/?$/.test(clean)) {
-    return clean.replace(/\/\d{8}\/?$/, `/${yyyymmdd}`);
-  }
-  if (clean.replace(/\/+$/, "").endsWith("-MT")) {
-    return `${clean.replace(/\/+$/, "")}/${yyyymmdd}`;
-  }
-  return clean;
-}
-
 function predictBookMyShowDeepLink(params: {
   movie: Movie | null;
   upcomingMovie?: UpcomingMovie | null;
@@ -132,21 +105,16 @@ function predictBookMyShowDeepLink(params: {
   showDate?: string;
 }): string {
   const { movie, upcomingMovie, slot, showDate } = params;
-  // Strictly allow only already-verified DB URLs containing a real /ET\d{6,}/ event code.
-  // Appends selected YYYYMMDD dynamically when the stored URL is a verified /buytickets/ base URL.
-  if (isVerifiedBookMyShowUrl(slot?.bms_showtime_url)) {
-    return applyDateToVerifiedBuyticketsUrl(slot.bms_showtime_url, showDate);
-  }
-  if (isVerifiedBookMyShowUrl(movie?.bms_movie_url)) {
-    return applyDateToVerifiedBuyticketsUrl(movie.bms_movie_url, showDate);
-  }
-  if (isVerifiedBookMyShowUrl(movie?.bms_event_url)) {
-    return applyDateToVerifiedBuyticketsUrl(movie.bms_event_url, showDate);
-  }
-  if (isVerifiedBookMyShowUrl(upcomingMovie?.bms_movie_url)) {
-    return applyDateToVerifiedBuyticketsUrl(upcomingMovie.bms_movie_url, showDate);
-  }
-  return BMS_EXPLORE_COIMBATORE;
+  return buildBookMyShowShowtimesUrl({
+    bmsMovieCode: movie?.bms_movie_code ?? upcomingMovie?.bms_movie_code ?? null,
+    bmsMovieUrl: movie?.bms_movie_url ?? upcomingMovie?.bms_movie_url ?? null,
+    bmsEventUrl: movie?.bms_event_url ?? null,
+    bmsShowtimeUrl: slot?.bms_showtime_url ?? null,
+    bmsSlug: movie?.bms_slug ?? upcomingMovie?.bms_slug ?? null,
+    movieTitle: movie?.title ?? upcomingMovie?.title ?? null,
+    fallbackSlug: movie?.slug ?? upcomingMovie?.slug ?? null,
+    showDate,
+  });
 }
 
 export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
@@ -928,15 +896,53 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
       });
 
       const rawUrl = res.bookmyshow_url;
-      const finalUrl = isVerifiedBookMyShowUrl(rawUrl)
-        ? applyDateToVerifiedBuyticketsUrl(rawUrl, selectedDate)
-        : BMS_EXPLORE_COIMBATORE;
+      const hasExplicitMovieUrl = isBookMyShowMovieOrTicketsUrl(
+        selectedMovie?.bms_movie_url ?? previewingUpcoming?.bms_movie_url
+      );
+      const hasExplicitSlug = Boolean(
+        hasExplicitMovieUrl ||
+          selectedMovie?.bms_slug?.trim() ||
+          previewingUpcoming?.bms_slug?.trim()
+      );
+      const upgradedBackendUrl = buildBookMyShowShowtimesUrl({
+        bmsMovieCode:
+          selectedMovie?.bms_movie_code ??
+          previewingUpcoming?.bms_movie_code ??
+          null,
+        bmsMovieUrl: isBookMyShowMovieOrTicketsUrl(rawUrl)
+          ? rawUrl
+          : selectedMovie?.bms_movie_url ??
+            previewingUpcoming?.bms_movie_url ??
+            null,
+        bmsEventUrl: selectedMovie?.bms_event_url ?? null,
+        bmsShowtimeUrl: selectedSlot?.bms_showtime_url ?? null,
+        bmsSlug:
+          selectedMovie?.bms_slug ?? previewingUpcoming?.bms_slug ?? null,
+        movieTitle: selectedMovie?.title ?? previewingUpcoming?.title ?? null,
+        fallbackSlug: selectedMovie?.slug ?? previewingUpcoming?.slug ?? null,
+        showDate: selectedDate,
+      });
+      const finalUrl =
+        hasExplicitSlug && isBuyticketsUrl(targetFallbackUrl)
+          ? targetFallbackUrl
+          : isBuyticketsUrl(upgradedBackendUrl)
+            ? upgradedBackendUrl
+            : isBuyticketsUrl(targetFallbackUrl)
+              ? targetFallbackUrl
+              : isBookMyShowMovieOrTicketsUrl(upgradedBackendUrl)
+                ? upgradedBackendUrl
+                : BMS_EXPLORE_COIMBATORE;
       const sanitizedRes: BookMyShowHandoffResponse = {
         ...res,
         bookmyshow_url: finalUrl,
+        deep_link_type: isBuyticketsUrl(finalUrl)
+          ? "movie_coimbatore_buytickets"
+          : res.deep_link_type,
         movie_bookmyshow_url: isVerifiedBookMyShowUrl(res.movie_bookmyshow_url)
           ? res.movie_bookmyshow_url
-          : null,
+          : isBookMyShowMovieOrTicketsUrl(selectedMovie?.bms_movie_url)
+            ? selectedMovie.bms_movie_url
+            : null,
       };
       console.log("BMS Redirect URL:", finalUrl);
 
@@ -1483,15 +1489,18 @@ export function CareSeatWorkspace({ hasLogo = false }: CareSeatWorkspaceProps) {
                       </div>
                     </div>
 
-                    <p className="hidden text-xs text-zinc-400 md:block">
-                      BookMyShow handles seat locking &amp; ticketing
+                    <p className="text-[11px] text-zinc-400">
+                      {t.bmsPreviewNote}
                     </p>
                   </>
                 ) : (
                   <>
-                    <div className="hidden items-center gap-2 text-xs text-zinc-400 sm:flex">
-                      <span>
+                    <div className="flex flex-col gap-0.5 text-xs text-zinc-400">
+                      <span className="hidden sm:inline">
                         Pick comfortable seats above, or jump to showtimes:
+                      </span>
+                      <span className="text-[11px] text-zinc-400/90">
+                        {t.bmsPreviewNote}
                       </span>
                     </div>
 

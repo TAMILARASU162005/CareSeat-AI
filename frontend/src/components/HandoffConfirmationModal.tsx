@@ -8,6 +8,7 @@ import {
   ExternalLinkIcon,
   XIcon,
 } from "@/components/Icons";
+import { getSafeBookMyShowUrl, isBookMyShowMovieOrTicketsUrl } from "@/lib/bms";
 import { UI_COPY } from "@/lib/i18n";
 import type { BookMyShowHandoffResponse, UiLanguage } from "@/types/careseat";
 
@@ -32,20 +33,6 @@ function formatDeepLinkBadge(deepLinkType?: string): string | null {
   }
 }
 
-function getSafeBookMyShowUrl(rawUrl?: string | null): string {
-  const url = rawUrl?.trim() ?? "";
-  if (
-    url.startsWith("https://in.bookmyshow.com/") &&
-    !url.toLowerCase().includes("/explore/") &&
-    !url.toLowerCase().includes("/cinemas/") &&
-    /\/buytickets\/|\/movies\//i.test(url) &&
-    /ET\d{6,}/i.test(url)
-  ) {
-    return url;
-  }
-  return "https://in.bookmyshow.com/explore/movies-coimbatore";
-}
-
 export function HandoffConfirmationModal({
   uiLang,
   handoff,
@@ -55,11 +42,9 @@ export function HandoffConfirmationModal({
   const [copied, setCopied] = useState(false);
   const linkBadge = formatDeepLinkBadge(handoff.deep_link_type);
   const safePrimaryUrl = getSafeBookMyShowUrl(handoff.bookmyshow_url);
-  const safeMovieUrl =
-    handoff.movie_bookmyshow_url &&
-    /ET\d{6,}/i.test(handoff.movie_bookmyshow_url)
-      ? getSafeBookMyShowUrl(handoff.movie_bookmyshow_url)
-      : null;
+  const safeMovieUrl = isBookMyShowMovieOrTicketsUrl(handoff.movie_bookmyshow_url)
+    ? getSafeBookMyShowUrl(handoff.movie_bookmyshow_url)
+    : null;
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -177,6 +162,9 @@ export function HandoffConfirmationModal({
             <ExternalLinkIcon className="h-4 w-4" />
           </a>
         </div>
+        <p className="mt-2.5 text-right text-[11px] text-zinc-400">
+          {t.bmsPreviewNote}
+        </p>
       </div>
     </div>
   );

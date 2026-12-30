@@ -77,14 +77,17 @@ export function ShowtimeStep({
           </div>
         </div>
 
-        <button
-          type="button"
-          onClick={onSkipToBookMyShow}
-          className="inline-flex min-h-[40px] items-center gap-1.5 self-start rounded-xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-2 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/25"
-        >
-          <span>{t.skipToBmsFromShowtime}</span>
-          <ExternalLinkIcon className="h-3.5 w-3.5" />
-        </button>
+        <div className="flex flex-col items-start gap-1 sm:items-end">
+          <button
+            type="button"
+            onClick={onSkipToBookMyShow}
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-rose-400/45 bg-rose-500/15 px-3.5 py-2 text-xs font-semibold text-rose-100 transition hover:bg-rose-500/25"
+          >
+            <span>{t.skipToBmsFromShowtime}</span>
+            <ExternalLinkIcon className="h-3.5 w-3.5" />
+          </button>
+          <p className="text-[11px] text-zinc-400">{t.bmsPreviewNote}</p>
+        </div>
       </div>
 
       {/* Movie + Selected Theatre Card */}
